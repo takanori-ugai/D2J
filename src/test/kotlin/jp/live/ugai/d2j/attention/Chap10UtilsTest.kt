@@ -1,7 +1,12 @@
 package jp.live.ugai.d2j.attention
 
+import ai.djl.Device
+import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
+import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
+import ai.djl.training.ParameterStore
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import kotlin.math.exp
@@ -49,6 +54,35 @@ class Chap10UtilsTest {
 
         // Compare the results
         assertEquals(expected.toFloatArray().joinToString(), result.toFloatArray().joinToString())
+    }
+
+    @Test
+    fun maskedSoftmaxReturnsZeroForFullyMaskedRows() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            val scores = manager.full(Shape(2, 2, 3), -2.0e6f)
+            val perBatch = manager.create(intArrayOf(0, 1))
+            val perQuery = manager.create(arrayOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+            val expected = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f)
+
+            assertArrayEquals(expected, Chap10Utils.maskedSoftmax(scores, perBatch).toFloatArray(), 1e-6f)
+            assertArrayEquals(expected, Chap10Utils.maskedSoftmax(scores, perQuery).toFloatArray(), 1e-6f)
+        }
+    }
+
+    @Test
+    fun multiHeadAttentionReportsProjectedOutputShape() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            val attention = MultiHeadAttention(4, 2, 0f, false)
+            val queries = manager.ones(Shape(2, 1, 6))
+            val keysAndValues = manager.ones(Shape(2, 3, 4))
+            val inputs = NDList(queries, keysAndValues, keysAndValues)
+            val shapes = inputs.shapes
+            attention.initialize(manager, DataType.FLOAT32, *shapes)
+
+            val output = attention.forward(ParameterStore(manager, false), inputs, false).head()
+            assertEquals(Shape(2, 1, 4), output.shape)
+            assertEquals(output.shape, attention.getOutputShapes(shapes).single())
+        }
     }
 
     @Test

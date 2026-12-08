@@ -81,16 +81,20 @@ object Chap10Utils {
                 out
             }
 
-        // Apply the mask
-        val maskedInput = input.duplicate()
-        maskedInput.set(mask.logicalNot(), -1.0E6F)
-        val out = maskedInput.softmax(-1)
+        // Keep fully masked rows finite through softmax, then zero their weights.
+        val hasValidKeys = mask.sum(intArrayOf(-1), true).use { it.gt(0) }
+        val excludedKeys = mask.logicalNot().use { it.logicalAnd(hasValidKeys) }
+        hasValidKeys.close()
+        val out =
+            input.duplicate().use { maskedInput ->
+                excludedKeys.use { maskedInput.set(it, Float.NEGATIVE_INFINITY) }
+                maskedInput.softmax(-1).use { it.mul(mask) }
+            }
         arange.close()
         if (floatValidLens !== validLens) {
             floatValidLens.close()
         }
         mask.close()
-        maskedInput.close()
         return out
     }
 
