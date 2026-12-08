@@ -12,7 +12,7 @@ import ai.djl.training.ParameterStore
 import ai.djl.util.PairList
 
 /**
- * Represents PositionalEncoding.
+ * Adds sinusoidal position vectors to inputs shaped [batch, steps, hidden].
  */
 class PositionalEncoding(
     numHiddens: Int,
@@ -31,22 +31,18 @@ class PositionalEncoding(
         this.dropout = Dropout.builder().optRate(dropout).build()
         addChildBlock("dropout", this.dropout)
 
-        // Create a long enough positional encoding matrix
+        require(numHiddens > 0) { "The hidden dimension must be positive." }
+        require(maxLen > 0) { "The maximum sequence length must be positive." }
         posEncoding = manager.zeros(Shape(1, maxLen.toLong(), numHiddens.toLong()))
-        /**
-         * The positions.
-         */
-        val positions =
-            manager
-                .arange(maxLen)
-                .reshape(-1, 1)
-                .div(
-                    manager
-                        .create(10000)
-                        .pow(manager.arange(0, numHiddens, 2).div(numHiddens)),
-                )
-        posEncoding[NDIndex(":, :, {}::{}", 0, 2)] = positions.sin()
-        posEncoding[NDIndex(":, :, {}::{}", 1, 2)] = positions.cos()
+        manager.newSubManager().use { sub ->
+            val exponents = sub.arange(0, numHiddens, 2).div(numHiddens.toFloat())
+            val positions = sub.arange(maxLen).reshape(-1, 1).div(sub.create(10000f).pow(exponents))
+            posEncoding[NDIndex(":, :, 0::2")] = positions.sin()
+            val cosineColumns = numHiddens / 2
+            if (cosineColumns > 0) {
+                posEncoding[NDIndex(":, :, 1::2")] = positions[":, :{}", cosineColumns].cos()
+            }
+        }
     }
 
     /**
@@ -66,38 +62,49 @@ class PositionalEncoding(
         training: Boolean,
         params: PairList<String, Any>?,
     ): NDList {
-        val end = start + input.shape[1]
-        require(start >= 0 && end <= posEncoding.shape[1]) {
-            "Positions [$start, $end) exceed the positional encoding length of ${posEncoding.shape[1]}."
+        val shape = validateInputShape(input.shape)
+        val steps = shape[1]
+        val maxLength = posEncoding.shape[1]
+        require(start in 0..(maxLength - steps)) {
+            "A sequence of length $steps starting at $start exceeds the positional encoding length of $maxLength."
         }
-        val pos = if (posEncoding.device != input.device) posEncoding.toDevice(input.device, false) else posEncoding
-        val encoded = input.add(pos[":, {}:{}, :", start, end])
+
+        val encoded =
+            posEncoding[":, {}:{}, :", start, start + steps].use { positions ->
+                val onDevice = positions.toDevice(input.device, false)
+                try {
+                    if (input.dataType.isFloating && onDevice.dataType != input.dataType) {
+                        onDevice.toType(input.dataType, false).use { input.add(it) }
+                    } else {
+                        input.add(onDevice)
+                    }
+                } finally {
+                    if (onDevice !== positions) {
+                        onDevice.close()
+                    }
+                }
+            }
         return dropout.forward(parameterStore, NDList(encoded), training, params)
     }
 
-    /**
-     * Executes getOutputShapes.
-     */
-    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> = throw UnsupportedOperationException("Not implemented")
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> = arrayOf(validateInputShape(inputShapes.single()))
 
-    /**
-     * Executes initializeChildBlocks.
-     */
     public override fun initializeChildBlocks(
         manager: NDManager,
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
-        manager.newSubManager().use { sub ->
-            var input = sub.zeros(inputShapes[0], dataType)
-            val pos =
-                if (posEncoding.device != manager.device) {
-                    posEncoding.toDevice(manager.device, false)
-                } else {
-                    posEncoding
-                }
-            input = input.add(pos[":, :{}, :", input.shape[1]])
-            dropout.initialize(manager, dataType, input.shape)
+        dropout.initialize(manager, dataType, validateInputShape(inputShapes.single()))
+    }
+
+    private fun validateInputShape(shape: Shape): Shape {
+        val hidden = posEncoding.shape[2]
+        require(shape.dimension() == 3 && shape[2] == hidden) {
+            "PositionalEncoding expects [batch, steps, $hidden], but received $shape."
         }
+        require(shape[1] <= posEncoding.shape[1]) {
+            "Sequence length ${shape[1]} exceeds the positional encoding length of ${posEncoding.shape[1]}."
+        }
+        return shape
     }
 }
