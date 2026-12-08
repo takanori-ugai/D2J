@@ -57,11 +57,22 @@ class PositionalEncoding(
         inputs: NDList,
         training: Boolean,
         params: PairList<String, Any>?,
+    ): NDList = forwardAt(parameterStore, inputs[0], 0, training, params)
+
+    internal fun forwardAt(
+        parameterStore: ParameterStore,
+        input: NDArray,
+        start: Long,
+        training: Boolean,
+        params: PairList<String, Any>?,
     ): NDList {
-        var input = inputs[0]
+        val end = start + input.shape[1]
+        require(start >= 0 && end <= posEncoding.shape[1]) {
+            "Positions [$start, $end) exceed the positional encoding length of ${posEncoding.shape[1]}."
+        }
         val pos = if (posEncoding.device != input.device) posEncoding.toDevice(input.device, false) else posEncoding
-        input = input.add(pos[":, :{}, :", input.shape[1]])
-        return NDList(dropout.forward(parameterStore, NDList(input), training, params)[0])
+        val encoded = input.add(pos[":, {}:{}, :", start, end])
+        return dropout.forward(parameterStore, NDList(encoded), training, params)
     }
 
     /**

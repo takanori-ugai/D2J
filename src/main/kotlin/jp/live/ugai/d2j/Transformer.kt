@@ -150,8 +150,11 @@ class AddNorm(
         val x = inputs[0]
         val y = inputs[1]
         val dropoutResult = dropout.forward(ps, NDList(y), training, params).singletonOrThrow()
-        val result = ln.forward(ps, NDList(dropoutResult.add(x)), training, params)
-        return result
+        val residual = dropoutResult.add(x)
+        // DJL normalizes every axis after the first by default. Use one row per token.
+        val tokens = residual.reshape(-1, residual.shape.lastDimension)
+        val normalized = ln.forward(ps, NDList(tokens), training, params).head()
+        return NDList(normalized.reshape(residual.shape))
     }
 
     /**
@@ -177,7 +180,7 @@ class AddNorm(
             }
         }
         dropout.initialize(manager, dataType, shape)
-        ln.initialize(manager, dataType, shape)
+        ln.initialize(manager, dataType, Shape(shape.size() / shape.lastDimension, shape.lastDimension))
     }
 }
 
@@ -502,35 +505,20 @@ class TransformerDecoderBlock(
     ): NDList {
         val input0 = inputs[0]
         val encOutputs = inputs[1]
-        val envValidLens = if (inputs.size > 2) inputs[2] else null
-//        # During training, all the tokens of any output sequence are processed
-//        # at the same time, so state[2][self.i] is None as initialized. When
-//        # decoding any output sequence token by token during prediction,
-//        # state[2][self.i] contains representations of the decoded output at
-//        # the i-th block up to the current time step
-
-        // Cache key/value states for autoregressive decoding by concatenating previous steps.
-        var keyValues = input0
-        if (inputs.size >= 4 && inputs[3] != null) {
-            keyValues = NDArrays.concat(NDList(inputs[3], keyValues), 1)
-        }
-
-        var decValidLens: NDArray?
-        if (training) {
-            val batchSize = input0.shape[0]
-            val numSteps = input0.shape[1]
-            //  Shape of dec_valid_lens: (batch_size, num_steps), where every
-            //  row is [1, 2, ..., num_steps]
-            decValidLens =
-                input0
-                    .manager
-                    .arange(1f, (numSteps + 1).toFloat())
+        val encValidLens = if (inputs.size > 2) inputs[2] else null
+        val previous = inputs.getOrNull(3)
+        val prefixLength = previous?.shape?.get(1) ?: 0L
+        val keyValues = if (previous == null) input0 else NDArrays.concat(NDList(previous, input0), 1)
+        val numSteps = input0.shape[1]
+        val decValidLens =
+            if (numSteps > 1) {
+                input0.manager
+                    .arange((prefixLength + 1).toFloat(), (prefixLength + numSteps + 1).toFloat())
                     .reshape(1, numSteps)
-                    .repeat(0, batchSize)
-        } else {
-            decValidLens = null
-        }
-//        # Self-attention
+                    .repeat(0, input0.shape[0])
+            } else {
+                null
+            }
         val selfAttnInputs =
             if (decValidLens == null) {
                 NDList(input0, keyValues, keyValues)
@@ -542,10 +530,10 @@ class TransformerDecoderBlock(
 //        # Encoder-decoder attention. Shape of enc_outputs:
 //        # (batch_size, num_steps, num_hiddens)
         val crossAttnInputs =
-            if (envValidLens == null) {
+            if (encValidLens == null) {
                 NDList(selfAttnNorm.head(), encOutputs, encOutputs)
             } else {
-                NDList(selfAttnNorm.head(), encOutputs, encOutputs, envValidLens)
+                NDList(selfAttnNorm.head(), encOutputs, encOutputs, encValidLens)
             }
         val crossAttnOutput = attention2.forward(ps, crossAttnInputs, training)
         val crossAttnNorm = addnorm2.forward(ps, NDList(selfAttnNorm.head(), crossAttnOutput.head()), training)
@@ -557,7 +545,7 @@ class TransformerDecoderBlock(
                     training,
                 ).head(),
             encOutputs,
-            envValidLens,
+            encValidLens,
             keyValues,
         )
     }
@@ -570,7 +558,10 @@ class TransformerDecoderBlock(
             "TransformerDecoderBlock expects decoder and encoder shapes."
         }
         val encValidLensShape = if (inputShapes.size > 2) inputShapes[2] else Shape()
-        return arrayOf(inputShapes[0], inputShapes[1], encValidLensShape, inputShapes[0])
+        val current = inputShapes[0]
+        val cachedLength = inputShapes.getOrNull(3)?.get(1) ?: 0L
+        val cacheShape = Shape(current[0], cachedLength + current[1], current[2])
+        return arrayOf(current, inputShapes[1], encValidLensShape, cacheShape)
     }
 }
 
@@ -668,7 +659,7 @@ class TransformerDecoder(
      */
     override fun initState(encOutputs: NDList): NDList {
         val (encOutputsValue, encValidLens) = encOutputs
-        return NDList(encOutputsValue, encValidLens, null)
+        return NDList(encOutputsValue, encValidLens).apply { repeat(numBlks) { add(null) } }
     }
 
     /**
@@ -681,31 +672,26 @@ class TransformerDecoder(
         params: PairList<String, Any>?,
     ): NDList {
         val inputTokens = inputs[0]
-        var state = inputs.subNDList(1)
-        val pos =
-            posEncoding.forward(
-                ps,
-                NDList(
-                    embedding
-                        .forward(ps, NDList(inputTokens), training, params)
-                        .head()
-                        .mul(Math.sqrt(numHiddens.toDouble())),
-                ),
-                training,
-                params,
-            )
+        val encOutputs = inputs[1]
+        val encValidLens = inputs[2]
+        val state = NDList(encOutputs, encValidLens)
+        val position = inputs.getOrNull(3)?.shape?.get(1) ?: 0L
+        val embedded =
+            embedding.forward(ps, NDList(inputTokens), training, params).head()
+                .mul(Math.sqrt(numHiddens.toDouble()))
+        var outX = posEncoding.forwardAt(ps, embedded, position, training, params).head()
         attentionWeightsArr1 = mutableListOf()
         attentionWeightsArr2 = mutableListOf()
-        var outX = pos.head()
-        for (i in 0 until blks.size) {
-            val blk = blks[i].forward(ps, NDList(outX).addAll(state), training, params)
-            outX = blk.head()
-            state = blk.subNDList(1)
-            attentionWeightsArr1!!.add(blks[i].attention1.attention.attentionWeights)
-            attentionWeightsArr2!!.add(blks[i].attention2.attention.attentionWeights)
+        for ((i, block) in blks.withIndex()) {
+            val cache = inputs.getOrNull(3 + i)
+            val blockOutput = block.forward(ps, NDList(outX, encOutputs, encValidLens, cache), training, params)
+            outX = blockOutput.head()
+            state.add(blockOutput[3])
+            attentionWeightsArr1!!.add(block.attention1.attention.attentionWeights)
+            attentionWeightsArr2!!.add(block.attention2.attention.attentionWeights)
         }
-        val ret = linear.forward(ps, NDList(outX), training, params)
-        return NDList(ret.head()).addAll(state)
+        val logits = linear.forward(ps, NDList(outX), training, params).head()
+        return NDList(logits).apply { addAll(state) }
     }
 
     /**
@@ -883,7 +869,8 @@ fun trainSeq2Seq(
 }
 
 /**
- * Executes predictSeq2Seq.
+ * Runs greedy decoding. Transformer attention weights are returned in generation order,
+ * with the self-attention weights for each layer followed by the cross-attention weights.
  */
 fun predictSeq2Seq(
     net: EncoderDecoder,
@@ -904,7 +891,7 @@ fun predictSeq2Seq(
     val encOutputs = net.encoder.forward(ParameterStore(manager, false), NDList(encX, encValidLen), false)
     var decState = net.decoder.initState(encOutputs)
     // Add the batch axis
-    var decX = manager.create(floatArrayOf(tgtVocab.getIdx("<bos>").toFloat())).reshape(1, 1)
+    var decX = manager.create(intArrayOf(tgtVocab.getIdx("<bos>"))).reshape(1, 1)
     val outputSeq: MutableList<Int> = mutableListOf()
     val attentionWeightSeq: MutableList<NDArray?> = mutableListOf()
     for (i in 0 until numSteps) {
@@ -920,9 +907,14 @@ fun predictSeq2Seq(
         // of the decoder at the next time step
         decX = decoderOutput.argMax(2)
         val pred = decX.squeeze(0).getLong().toInt()
-        // Save attention weights (to be covered later)
         if (saveAttentionWeights) {
-//            attentionWeightSeq.add(net.decoder.attentionWeights)
+            val decoder = net.decoder
+            if (decoder is TransformerDecoder) {
+                attentionWeightSeq.addAll(decoder.attentionWeightsArr1.orEmpty())
+                attentionWeightSeq.addAll(decoder.attentionWeightsArr2.orEmpty())
+            } else {
+                attentionWeightSeq.add(decoder.attentionWeights)
+            }
         }
         // Once the end-of-sequence token is predicted, the generation of the
         // output sequence is complete
@@ -945,12 +937,15 @@ fun bleu(
     labelSeq: String,
     k: Int,
 ): Double {
-    val predTokens = predSeq.split(" ")
-    val labelTokens = labelSeq.split(" ")
+    val predTokens = predSeq.split(" ").filter { it.isNotEmpty() }
+    val labelTokens = labelSeq.split(" ").filter { it.isNotEmpty() }
     val lenPred = predTokens.size
     val lenLabel = labelTokens.size
-    var score = Math.exp(Math.min(0.toDouble(), 1.0 - lenLabel / lenPred))
-    for (n in 1 until k + 1) {
+    if (lenPred == 0 || lenLabel == 0) {
+        return 0.0
+    }
+    var score = Math.exp(minOf(0.0, 1.0 - lenLabel.toDouble() / lenPred))
+    for (n in 1..minOf(k, lenPred)) {
         var numMatches = 0
         val labelSubs = mutableMapOf<String, Int>()
         for (i in 0 until lenLabel - n + 1) {
@@ -958,7 +953,6 @@ fun bleu(
             labelSubs.put(key, labelSubs.getOrDefault(key, 0) + 1)
         }
         for (i in 0 until lenPred - n + 1) {
-            // val key =predTokens.subList(i, i + n).joinToString(" ")
             val key = predTokens.subList(i, i + n).joinToString(separator = " ")
             if (labelSubs.getOrDefault(key, 0) > 0) {
                 numMatches += 1
