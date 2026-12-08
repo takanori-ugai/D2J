@@ -38,120 +38,117 @@ fun main() {
     System.setProperty("org.slf4j.simpleLogger.log.ai.djl.ndarray.index", "ERROR")
     System.setProperty("org.slf4j.simpleLogger.log.ai.djl.tensorflow", "WARN")
 
-    val manager = NDManager.newBaseManager()
-    var block = SequentialBlock().add(DenseBlock(2, 10))
+    NDManager.newBaseManager().use { manager ->
+        var block = SequentialBlock().add(DenseBlock(2, 10))
 
-    val inputTensor = manager.randomUniform(0.0f, 1.0f, Shape(4, 3, 8, 8))
+        val inputTensor = manager.randomUniform(0.0f, 1.0f, Shape(4, 3, 8, 8))
 
-    block.initialize(manager, DataType.FLOAT32, inputTensor.shape)
+        block.initialize(manager, DataType.FLOAT32, inputTensor.shape)
 
-//    val parameterStore = ParameterStore(manager, true)
+        var currentShape = arrayOf(inputTensor.shape)
+        for (child in block.children.values()) {
+            currentShape = child.getOutputShapes(currentShape)
+        }
 
-    var currentShape = arrayOf(inputTensor.shape)
-    for (child in block.children.values()) {
-        currentShape = child.getOutputShapes(currentShape)
-    }
+        println(currentShape[0])
 
-    println(currentShape[0])
+        block = transitionBlock(10)
 
-    block = transitionBlock(10)
+        block.initialize(manager, DataType.FLOAT32, currentShape[0])
 
-    block.initialize(manager, DataType.FLOAT32, currentShape[0])
+        for (pair in block.children) {
+            currentShape = pair.value.getOutputShapes(currentShape)
+        }
 
-    for (pair in block.children) {
-        currentShape = pair.value.getOutputShapes(currentShape)
-    }
+        println(currentShape[0])
 
-    println(currentShape[0])
+        val net =
+            SequentialBlock()
+                .add(
+                    Conv2d
+                        .builder()
+                        .setFilters(64)
+                        .setKernelShape(Shape(7, 7))
+                        .optStride(Shape(2, 2))
+                        .optPadding(Shape(3, 3))
+                        .build(),
+                ).add(BatchNorm.builder().build())
+                .add { arrays: NDList? -> Activation.relu(arrays) }
+                .add(Pool.maxPool2dBlock(Shape(3, 3), Shape(2, 2), Shape(1, 1)))
 
-    val net =
-        SequentialBlock()
-            .add(
-                Conv2d
-                    .builder()
-                    .setFilters(64)
-                    .setKernelShape(Shape(7, 7))
-                    .optStride(Shape(2, 2))
-                    .optPadding(Shape(3, 3))
-                    .build(),
-            ).add(BatchNorm.builder().build())
-            .add { arrays: NDList? -> Activation.relu(arrays) }
-            .add(Pool.maxPool2dBlock(Shape(3, 3), Shape(2, 2), Shape(1, 1)))
+        var numChannels = 64
+        val growthRate = 32
 
-    var numChannels = 64
-    val growthRate = 32
+        val numConvsInDenseBlocks = intArrayOf(4, 4, 4, 4)
 
-    val numConvsInDenseBlocks = intArrayOf(4, 4, 4, 4)
+        for (index in numConvsInDenseBlocks.indices) {
+            val numConvs = numConvsInDenseBlocks[index]
+            net.add(DenseBlock(numConvs, growthRate))
+            numChannels = numChannels + numConvs * growthRate
+            if (index != numConvsInDenseBlocks.size - 1) {
+                numChannels = numChannels / 2
+                net.add(transitionBlock(numChannels))
+            }
+        }
+        net
+            .add(BatchNorm.builder().build())
+            .add(Activation::relu)
+            .add(Pool.globalAvgPool2dBlock())
+            .add(Linear.builder().setUnits(10).build())
 
-    for (index in numConvsInDenseBlocks.indices) {
-        val numConvs = numConvsInDenseBlocks[index]
-        net.add(DenseBlock(numConvs, growthRate))
-        numChannels = numChannels + numConvs * growthRate
-        if (index != numConvsInDenseBlocks.size - 1) {
-            numChannels = numChannels / 2
-            net.add(transitionBlock(numChannels))
+        println(net)
+
+        val batchSize = 256
+        val lr = 0.1f
+        val numEpochs = Integer.getInteger("MAX_EPOCH", 10)
+
+        val trainIter =
+            FashionMnist
+                .builder()
+                .optManager(manager)
+                .addTransform(Resize(96))
+                .addTransform(ToTensor())
+                .optUsage(Dataset.Usage.TRAIN)
+                .setSampling(batchSize, true)
+                .optLimit(java.lang.Long.getLong("DATASET_LIMIT", Long.MAX_VALUE))
+                .build()
+
+        val testIter =
+            FashionMnist
+                .builder()
+                .optManager(manager)
+                .addTransform(Resize(96))
+                .addTransform(ToTensor())
+                .optUsage(Dataset.Usage.TEST)
+                .setSampling(batchSize, true)
+                .optLimit(java.lang.Long.getLong("DATASET_LIMIT", Long.MAX_VALUE))
+                .build()
+
+        trainIter.prepare()
+        testIter.prepare()
+
+        val loss = Loss.softmaxCrossEntropyLoss()
+
+        val lrt = Tracker.fixed(lr)
+        val sgd = Optimizer.sgd().setLearningRateTracker(lrt).build()
+
+        val config =
+            DefaultTrainingConfig(loss)
+                .optOptimizer(sgd) // Optimizer (loss function)
+                .addEvaluator(Accuracy()) // Model Accuracy
+                .also { cfg ->
+                    TrainingListener.Defaults.logging().forEach { cfg.addTrainingListeners(it) }
+                } // Logging
+
+        Model.newInstance("cnn").use { model ->
+            model.block = net
+            model.newTrainer(config).use { trainer ->
+                trainer.initialize(Shape(1, 1, 96, 96))
+                val evaluatorMetrics = mutableMapOf<String, DoubleArray>()
+                trainingChapter6(trainIter, testIter, numEpochs, trainer, evaluatorMetrics)
+            }
         }
     }
-    net
-        .add(BatchNorm.builder().build())
-        .add(Activation::relu)
-        .add(Pool.globalAvgPool2dBlock())
-        .add(Linear.builder().setUnits(10).build())
-
-    println(net)
-
-    val batchSize = 256
-    val lr = 0.1f
-    val numEpochs = Integer.getInteger("MAX_EPOCH", 10)
-
-//    var trainLoss: DoubleArray
-//    var testAccuracy: DoubleArray
-//    var trainAccuracy: DoubleArray
-
-    val trainIter =
-        FashionMnist
-            .builder()
-            .addTransform(Resize(96))
-            .addTransform(ToTensor())
-            .optUsage(Dataset.Usage.TRAIN)
-            .setSampling(batchSize, true)
-            .optLimit(java.lang.Long.getLong("DATASET_LIMIT", Long.MAX_VALUE))
-            .build()
-
-    val testIter =
-        FashionMnist
-            .builder()
-            .addTransform(Resize(96))
-            .addTransform(ToTensor())
-            .optUsage(Dataset.Usage.TEST)
-            .setSampling(batchSize, true)
-            .optLimit(java.lang.Long.getLong("DATASET_LIMIT", Long.MAX_VALUE))
-            .build()
-
-    trainIter.prepare()
-    testIter.prepare()
-
-    val model = Model.newInstance("cnn")
-    model.block = net
-
-    val loss = Loss.softmaxCrossEntropyLoss()
-
-    val lrt = Tracker.fixed(lr)
-    val sgd = Optimizer.sgd().setLearningRateTracker(lrt).build()
-
-    val config =
-        DefaultTrainingConfig(loss)
-            .optOptimizer(sgd) // Optimizer (loss function)
-            .addEvaluator(Accuracy()) // Model Accuracy
-            .also { cfg ->
-                TrainingListener.Defaults.logging().forEach { cfg.addTrainingListeners(it) }
-            } // Logging
-
-    val trainer = model.newTrainer(config)
-    trainer.initialize(Shape(1, 1, 96, 96))
-
-    val evaluatorMetrics: MutableMap<String, DoubleArray> = mutableMapOf()
-    trainingChapter6(trainIter, testIter, numEpochs, trainer, evaluatorMetrics)
 }
 
 /**
@@ -181,14 +178,11 @@ class DenseBlock(
     numConvs: Int,
     numChannels: Int,
 ) : AbstractBlock(VERSION) {
-    /**
-     * Internal sequential block containing all convolutional blocks in this dense block.
-     */
-    val net = SequentialBlock()
-
     init {
-        for (i in 0 until numConvs) {
-            net.add(addChildBlock("denseBlock$i", convBlock(numChannels)))
+        require(numConvs >= 0) { "The number of convolutions must be nonnegative." }
+        require(numChannels > 0) { "The number of output channels must be positive." }
+        repeat(numConvs) { index ->
+            addChildBlock("denseBlock$index", convBlock(numChannels))
         }
     }
 
@@ -211,18 +205,15 @@ class DenseBlock(
         X: NDList,
         training: Boolean,
         params: PairList<String, Any>?,
-    ): NDList =
-        net.children.values().fold(X) { acc, block ->
-            NDList(
-                NDArrays.concat(
-                    NDList(
-                        acc.singletonOrThrow(),
-                        block.forward(parameterStore, acc, training, params).singletonOrThrow(),
-                    ),
-                    1,
-                ),
-            )
+    ): NDList {
+        var features = X.singletonOrThrow()
+        validateFeatures(features.shape)
+        for (block in children.values()) {
+            val next = block.forward(parameterStore, NDList(features), training, params).singletonOrThrow()
+            features = NDArrays.concat(NDList(features, next), 1)
         }
+        return NDList(features)
+    }
 
     /**
      * Calculates the output shapes given the input shapes to the DenseBlock.
@@ -231,17 +222,11 @@ class DenseBlock(
      * @return An array of output shapes after processing through the DenseBlock.
      */
     override fun getOutputShapes(inputs: Array<Shape>): Array<Shape> {
-        net.children.values().forEach { block ->
-            val shapeY = block.getOutputShapes(inputs)[0]
-            inputs[0] =
-                Shape(
-                    inputs[0][0],
-                    shapeY[1] + inputs[0][1],
-                    inputs[0][2],
-                    inputs[0][3],
-                )
+        val input = validateFeatures(inputs.single())
+        val output = children.values().fold(input) { features, block ->
+            concatenateShapes(features, block.getOutputShapes(arrayOf(features)).single())
         }
-        return inputs
+        return arrayOf(output)
     }
 
     /**
@@ -256,19 +241,20 @@ class DenseBlock(
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
-        var shapesX: Shape = inputShapes[0]
-        for (block in net.children.values()) {
-            block.initialize(manager, dataType, shapesX)
-            val shapesY: Array<Shape> = block.getOutputShapes(arrayOf(shapesX))
-            shapesX =
-                Shape(
-                    shapesX.get(0),
-                    shapesY[0].get(1) + shapesX.get(1),
-                    shapesX.get(2),
-                    shapesX.get(3),
-                )
+        var features = validateFeatures(inputShapes.single())
+        for (block in children.values()) {
+            block.initialize(manager, dataType, features)
+            features = concatenateShapes(features, block.getOutputShapes(arrayOf(features)).single())
         }
     }
+
+    private fun validateFeatures(shape: Shape): Shape {
+        require(shape.dimension() == 4) { "DenseBlock expects [batch, channels, height, width], but received $shape." }
+        return shape
+    }
+
+    private fun concatenateShapes(features: Shape, next: Shape): Shape =
+        Shape(features[0], features[1] + next[1], features[2], features[3])
 
     companion object {
         private const val VERSION: Byte = 1

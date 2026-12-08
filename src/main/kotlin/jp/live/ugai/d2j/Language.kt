@@ -2,8 +2,6 @@ package jp.live.ugai.d2j
 
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
-import ai.djl.ndarray.index.NDIndex
-import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
 import jp.live.ugai.d2j.timemachine.TimeMachine.readTimeMachine
 import jp.live.ugai.d2j.timemachine.TimeMachine.tokenize
@@ -11,118 +9,69 @@ import jp.live.ugai.d2j.timemachine.Vocab
 import kotlin.random.Random
 
 /**
- * Executes main.
+ * Displays n-gram frequencies and demonstrates random and sequential sequence sampling.
  */
-fun main() {
-    val manager = NDManager.newBaseManager()
-    val tokens = tokenize(readTimeMachine(), "word")
-// Since each text line is not necessarily a sentence or a paragraph, we
-// concatenate all text lines
-// Since each text line is not necessarily a sentence or a paragraph, we
-// concatenate all text lines
-    val corpus = tokens.flatten().filter { it != "" }
-
-    val vocab = Vocab(listOf(corpus), -1, listOf<String>())
-    println(vocab.tokenFreqs.size)
-    for (i in 0..9) {
-        val (key, value) = vocab.tokenFreqs[i]
-        println("$key: $value")
+fun main() = NDManager.newBaseManager().use { manager ->
+    // A line break in the corpus does not necessarily mark a sentence boundary.
+    val corpus = tokenize(readTimeMachine(), "word").flatten()
+    for (order in 1..3) {
+        val ngrams = corpus.windowed(order) { it.joinToString(" ") }
+        val frequencies = Vocab(listOf(ngrams), -1, emptyList()).tokenFreqs
+        println("${frequencies.size} distinct ${order}-grams")
+        for ((token, count) in frequencies.take(10)) {
+            println("$token: $count")
+        }
     }
 
-    val bigramTokens = mutableListOf<String>()
-    for (i in 0 until corpus.size - 1) {
-        bigramTokens.add(corpus[i] + " " + corpus[i + 1])
-    }
-    val bigramVocab = Vocab(listOf(bigramTokens), -1, listOf<String>())
-    for (i in 0..9) {
-        val (key, value) = bigramVocab.tokenFreqs[i]
-        println("$key: $value")
+    val example = List(35) { it }
+    println("Random batches")
+    for (batch in seqDataIterRandom(example, 2, 5, manager)) {
+        println("X: ${batch[0]}")
+        println("Y: ${batch[1]}")
     }
 
-    val trigramTokens = mutableListOf<String>()
-    for (i in 0 until corpus.size - 2) {
-        trigramTokens.add(corpus[i] + " " + corpus[i + 1] + " " + corpus[i + 2])
-    }
-    val trigramVocab = Vocab(listOf(trigramTokens), -1, listOf<String>())
-    for (i in 0..9) {
-        val (key, value) = trigramVocab.tokenFreqs[i]
-        println("$key: $value")
-    }
-
-    val mySeq = List<Int>(35) { it }
-
-    for (pair in seqDataIterRandom(mySeq, 2, 5, manager)) {
-        println("X: ${pair[0].toDebugString(50, 50, 50, 50, true)}")
-        println("Y: ${pair[1].toDebugString(50, 50, 50, 50, true)}")
-    }
-
-    for (pair in seqDataIterSequential(mySeq, 2, 5, manager)) {
-        println("X: ${pair[0].toDebugString(10, 10, 10, 10, true)}")
-        println("Y: ${pair[1].toDebugString(10, 10, 10, 10, true)}")
+    println("Sequential batches")
+    for (batch in seqDataIterSequential(example, 2, 5, manager)) {
+        println("X: ${batch[0]}")
+        println("Y: ${batch[1]}")
     }
 }
 
 /**
- * Generate a minibatch of subsequences using random sampling.
+ * Generates complete minibatches of shuffled subsequences.
  */
 fun seqDataIterRandom(
     corpusInput: List<Int>,
     batchSize: Int,
     numSteps: Int,
     manager: NDManager,
+): List<NDList> = seqDataIterRandom(corpusInput, batchSize, numSteps, manager, Random.Default)
+
+internal fun seqDataIterRandom(
+    corpusInput: List<Int>,
+    batchSize: Int,
+    numSteps: Int,
+    manager: NDManager,
+    random: Random,
 ): List<NDList> {
-    // Start with a random offset (inclusive of `numSteps - 1`) to partition a
-    // sequence
-    var corpus = corpusInput.subList(Random.nextInt(numSteps - 1), corpusInput.size)
-    // Subtract 1 since we need to account for labels
-    val numSubseqs = (corpus.size - 1) / numSteps
-    // The starting indices for subsequences of length `numSteps`
-    val initialIndices: MutableList<Int> = mutableListOf()
-    var i = 0
-    while (i < numSubseqs * numSteps) {
-        initialIndices.add(i)
-        i += numSteps
+    val offset = sampleOffset(corpusInput.size, batchSize, numSteps, random) ?: return emptyList()
+    val starts = (offset..(corpusInput.lastIndex - numSteps) step numSteps).shuffled(random)
+    return starts.chunked(batchSize).takeWhile { it.size == batchSize }.map { startsInBatch ->
+        sequenceBatch(corpusInput, startsInBatch, numSteps, manager)
     }
-    // In random sampling, the subsequences from two adjacent random
-    // minibatches during iteration are not necessarily adjacent on the
-    // original sequence
-    initialIndices.shuffle()
-    val numBatches = numSubseqs / batchSize
-    val pairs = mutableListOf<NDList>()
-    i = 0
-    while (i < batchSize * numBatches) {
-        // Here, `initialIndices` contains randomized starting indices for
-        // subsequences
-        val initialIndicesPerBatch = initialIndices.subList(i, i + batchSize)
-        val xNDArray = manager.create(Shape(batchSize.toLong(), numSteps.toLong()), DataType.INT32)
-        val yNDArray = manager.create(Shape(batchSize.toLong(), numSteps.toLong()), DataType.INT32)
-        for (j in initialIndicesPerBatch.indices) {
-            val inputSeq = data(initialIndicesPerBatch[j], corpus, numSteps)
-            xNDArray[NDIndex(j.toLong())] = manager.create(inputSeq.toIntArray())
-            val targetSeq = data(initialIndicesPerBatch[j] + 1, corpus, numSteps)
-            yNDArray[NDIndex(j.toLong())] = manager.create(targetSeq.toIntArray())
-        }
-        val pair = NDList(xNDArray, yNDArray)
-        pairs.add(pair)
-        i += batchSize
-    }
-    return pairs
 }
 
 /**
- * Executes data.
+ * Returns a sequence of length [numSteps] starting from [pos].
  */
 fun data(
     pos: Int,
     corpus: List<Int>,
     numSteps: Int,
-): List<Int> {
-    // Return a sequence of length `numSteps` starting from `pos`
-    return corpus.subList(pos, pos + numSteps)
-}
+): List<Int> = corpus.subList(pos, pos + numSteps)
 
 /**
- * Generate a minibatch of subsequences using sequential partitioning.
+ * Generates complete minibatches whose rows continue in the next batch.
  */
 fun seqDataIterSequential(
     corpus: List<Int>,
@@ -130,27 +79,48 @@ fun seqDataIterSequential(
     numSteps: Int,
     manager: NDManager,
 ): List<NDList> {
-    // Start with a random offset to partition a sequence
-    val offset = Random.nextInt(numSteps)
-    val numTokens = (corpus.size - offset - 1) / batchSize * batchSize
-    var inputs = manager.create(corpus.subList(offset, offset + numTokens).toIntArray())
-    var labels = manager.create(corpus.subList(offset + 1, offset + 1 + numTokens).toIntArray())
-    inputs = inputs.reshape(Shape(batchSize.toLong(), -1))
-    labels = labels.reshape(Shape(batchSize.toLong(), -1))
-    val numBatches = inputs.shape[1].toInt() / numSteps
-    val pairs = mutableListOf<NDList>()
-    var i = 0
-    while (i < numSteps * numBatches) {
-        val inputSeq = inputs[NDIndex(":, {}:{}", i, i + numSteps)]
-        val targetSeq = labels[NDIndex(":, {}:{}", i, i + numSteps)]
-        val pair = NDList(inputSeq, targetSeq)
-        pairs.add(pair)
-        i += numSteps
+    val offset = sampleOffset(corpus.size, batchSize, numSteps, Random.Default) ?: return emptyList()
+    val streamLength = (corpus.lastIndex - offset) / batchSize
+    return List(streamLength / numSteps) { batch ->
+        val starts = List(batchSize) { row -> offset + row * streamLength + batch * numSteps }
+        sequenceBatch(corpus, starts, numSteps, manager)
     }
-    return pairs
 }
 
-/**
- * Represents Language.
- */
+private fun sampleOffset(
+    corpusSize: Int,
+    batchSize: Int,
+    numSteps: Int,
+    random: Random,
+): Int? {
+    require(batchSize > 0) { "batchSize must be positive." }
+    require(numSteps > 0) { "numSteps must be positive." }
+
+    // Leave room for one full batch and its next-token labels.
+    val spareTokens = corpusSize - 1L - batchSize.toLong() * numSteps
+    if (spareTokens < 0) {
+        return null
+    }
+    return random.nextInt(minOf(spareTokens, numSteps - 1L).toInt() + 1)
+}
+
+private fun sequenceBatch(
+    corpus: List<Int>,
+    starts: List<Int>,
+    numSteps: Int,
+    manager: NDManager,
+): NDList {
+    val shape = Shape(starts.size.toLong(), numSteps.toLong())
+    val inputs = IntArray(starts.size * numSteps)
+    val labels = IntArray(inputs.size)
+    for ((row, start) in starts.withIndex()) {
+        for (step in 0 until numSteps) {
+            val index = row * numSteps + step
+            inputs[index] = corpus[start + step]
+            labels[index] = corpus[start + step + 1]
+        }
+    }
+    return NDList(manager.create(inputs, shape), manager.create(labels, shape))
+}
+
 class Language

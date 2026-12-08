@@ -142,23 +142,23 @@ class ViT(
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
+        val image = inputShapes.single()
+        patchEmbedding.initialize(manager, dataType, image)
         clsToken.initialize(manager, dataType)
         posEmbedding.initialize(manager, dataType)
-        patchEmbedding.initialize(
-            manager,
-            dataType,
-            Shape(inputShapes[0][0], inputShapes[0][1], inputShapes[0][2], inputShapes[0][3]),
-        )
         blks0.initialize(
             manager,
             dataType,
-            Shape(inputShapes[0][0], numSteps.toLong(), numHiddens.toLong()),
+            Shape(image[0], numSteps.toLong(), numHiddens.toLong()),
         )
-        head.initialize(manager, dataType, Shape(inputShapes[0][0], numHiddens.toLong()))
+        head.initialize(manager, dataType, Shape(image[0], numHiddens.toLong()))
     }
 
     /**
      * Executes getOutputShapes.
      */
-    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> = arrayOf(Shape(inputShapes[0][0], numClasses.toLong()))
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val patches = patchEmbedding.getOutputShapes(inputShapes).single()
+        return arrayOf(Shape(patches[0], numClasses.toLong()))
+    }
 }

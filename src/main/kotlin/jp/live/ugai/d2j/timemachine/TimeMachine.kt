@@ -2,20 +2,16 @@ package jp.live.ugai.d2j.timemachine
 
 import ai.djl.Device
 import ai.djl.Model
-import ai.djl.engine.Engine
 import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
 import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
 import ai.djl.nn.AbstractBlock
-import ai.djl.nn.Parameter
 import ai.djl.training.DefaultTrainingConfig
 import ai.djl.training.ParameterStore
+import ai.djl.training.Trainer
 import ai.djl.training.dataset.RandomAccessDataset
-import ai.djl.training.evaluator.Accuracy
-import ai.djl.training.initializer.NormalInitializer
-import ai.djl.training.listener.TrainingListener
 import ai.djl.training.loss.Loss
 import ai.djl.training.loss.SoftmaxCrossEntropyLoss
 import ai.djl.training.optimizer.Optimizer
@@ -104,7 +100,8 @@ object TimeMachine {
         device: Device,
         manager: NDManager,
     ): String {
-        val outputs = mutableListOf(vocab.getIdx("" + prefix[0]))
+        require(prefix.isNotEmpty()) { "Text generation requires a nonempty prefix." }
+        val outputs = mutableListOf(vocab.getIdx(prefix.first().toString()))
         val getInput = {
             manager
                 .create(outputs[outputs.size - 1])
@@ -133,32 +130,23 @@ object TimeMachine {
             }
 
             is AbstractBlock -> {
+                val store = ParameterStore(manager, false)
                 var state: NDList? = null
-                for (c in prefix.substring(1)) { // Warm-up period
-                    val ps = ParameterStore(manager, false)
-                    val input = NDList(getInput())
-                    state =
-                        if (state == null) {
-                            // Begin state
-                            net.forward(ps, input, false).subNDList(1)
-                        } else {
-                            net.forward(ps, input.addAll(state), false).subNDList(1)
-                        }
-                    outputs.add(vocab.getIdx("" + c))
+
+                fun forwardStep(): NDList {
+                    val inputs = NDList(getInput())
+                    state?.let { inputs.addAll(it) }
+                    val result = net.forward(store, inputs, false)
+                    state = result.subNDList(1)
+                    return result
+                }
+
+                for (c in prefix.drop(1)) {
+                    forwardStep()
+                    outputs.add(vocab.getIdx(c.toString()))
                 }
                 repeat(numPreds) {
-                    val ps = ParameterStore(manager, false)
-                    val input = NDList(getInput())
-                    val pair = net.forward(ps, input.addAll(state), false)
-                    val y = pair[0]
-                    state = pair.subNDList(1)
-                    outputs.add(
-                        y
-                            .argMax(1)
-                            .reshape(Shape(1))
-                            .getLong(0L)
-                            .toInt(),
-                    )
+                    outputs.add(forwardStep().head().argMax(1).getLong(0L).toInt())
                 }
             }
 
@@ -192,71 +180,54 @@ object TimeMachine {
         useRandomIter: Boolean,
         manager: NDManager,
     ) {
-        // Initialize parameters once on the root manager to avoid them being tied to transient
-        // sub-managers created during training.
-        if (net is AbstractBlock) {
-            manager.newSubManager().use { initManager ->
-                val iterator = dataset.getData(initManager).iterator()
-                if (iterator.hasNext()) {
-                    val sample = iterator.next()
-                    val inputShape = sample.data.head().shape
-                    net.initialize(manager, DataType.FLOAT32, inputShape)
-                    flattenParametersIfAvailable(net)
-                }
-            }
-        }
-
         val loss = SoftmaxCrossEntropyLoss()
-//        val animator = Animator()
-        val updater: (Int, NDManager) -> Unit =
-            when (net) {
-                is RNNModelScratch -> { batchSize: Int, subManager: NDManager ->
-                    sgd(net.params, lr.toFloat(), batchSize, subManager)
+
+        fun trainEpochs(
+            updater: (Int, NDManager) -> Unit,
+            trainer: Trainer? = null,
+        ) {
+            var perplexity = 0.0
+            var speed = 0.0
+            for (epoch in 1..numEpochs) {
+                val result = trainEpoch(net, dataset, loss, updater, device, useRandomIter, manager, trainer)
+                perplexity = result.first
+                speed = result.second
+                if (epoch % 10 == 0) {
+                    println("$epoch : $perplexity")
                 }
-
-                is AbstractBlock -> { batchSize: Int, subManager: NDManager ->
-                    val model = Model.newInstance("model")
-                    model.block = net
-                    val lrt = Tracker.fixed(lr.toFloat())
-                    val sgd: Optimizer = Optimizer.sgd().setLearningRateTracker(lrt).build()
-                    val config =
-                        DefaultTrainingConfig(loss)
-                            .optOptimizer(sgd) // Optimizer (loss function)
-                            .optInitializer(
-                                NormalInitializer(0.01f),
-                                Parameter.Type.WEIGHT,
-                            ) // setting the initializer
-                            .optDevices(
-                                manager.engine
-                                    .getDevices(1),
-                            ) // setting the number of GPUs needed
-                            .addEvaluator(Accuracy()) // Model Accuracy
-                            .also { cfg ->
-                                TrainingListener.Defaults.logging().forEach { cfg.addTrainingListeners(it) }
-                            } // Logging
-                    model.newTrainer(config).step()
-                }
-
-                else -> throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
             }
-
-        val predict = { prefix: String -> predictCh8(prefix, 50, net, vocab, device, manager) }
-        // Train and predict
-        var ppl = 0.0
-        var speed = 0.0
-        for (epoch in 0 until numEpochs) {
-            val pair = trainEpochCh8(net, dataset, loss, updater, device, useRandomIter, manager)
-            ppl = pair.first
-            speed = pair.second
-            if ((epoch + 1) % 10 == 0) {
-                println("${epoch + 1} : $ppl")
-            }
+            println("perplexity: %.1f, %.1f tokens/sec on %s%n".format(perplexity, speed, device))
         }
-        println(
-            "perplexity: %.1f, %.1f tokens/sec on %s%n".format(ppl, speed, device.toString()),
-        )
-        println(predict("time traveller"))
-        println(predict("traveller"))
+
+        when (net) {
+            is RNNModelScratch -> trainEpochs({ batchSize, scope -> sgd(net.params, lr.toFloat(), batchSize, scope) })
+            is AbstractBlock -> {
+                // Keep parameters in the caller's manager so the trained block outlives the trainer.
+                manager.newSubManager().use { initManager ->
+                    val iterator = dataset.getData(initManager).iterator()
+                    if (iterator.hasNext()) {
+                        iterator.next().use { sample ->
+                            net.initialize(manager, DataType.FLOAT32, sample.data.head().shape)
+                            flattenParametersIfAvailable(net)
+                        }
+                    }
+                }
+
+                val optimizer = Optimizer.sgd().setLearningRateTracker(Tracker.fixed(lr.toFloat())).build()
+                val config = DefaultTrainingConfig(loss).optOptimizer(optimizer).optDevices(arrayOf(device))
+                Model.newInstance("time-machine", device, manager.engine.engineName).use { model ->
+                    model.block = net
+                    model.newTrainer(config).use { trainer ->
+                        trainEpochs({ _, _ -> trainer.step() }, trainer)
+                    }
+                }
+            }
+
+            else -> throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
+        }
+
+        println(predictCh8("time traveller", 50, net, vocab, device, manager))
+        println(predictCh8("traveller", 50, net, vocab, device, manager))
     }
 
     /**
@@ -279,69 +250,59 @@ object TimeMachine {
         device: Device,
         useRandomIter: Boolean,
         manager: NDManager,
+    ): Pair<Double, Double> = trainEpoch(net, dataset, loss, updater, device, useRandomIter, manager, null)
+
+    private fun trainEpoch(
+        net: Any,
+        dataset: RandomAccessDataset,
+        loss: Loss,
+        updater: (Int, NDManager) -> Unit,
+        device: Device,
+        useRandomIter: Boolean,
+        manager: NDManager,
+        trainer: Trainer?,
     ): Pair<Double, Double> {
         val watch = StopWatch()
-        watch.start()
         val metric = Accumulator(2) // Sum of training loss, no. of tokens
-        manager.newSubManager().use { childManager ->
+        manager.newSubManager().use { epochManager ->
             var state: NDList? = null
-            for (batch in dataset.getData(childManager)) {
-                var X = batch.data.head().toDevice(device, true)
-                X.attach(childManager)
-                val Y = batch.labels.head().toDevice(device, true)
-                Y.attach(childManager)
-                if (state == null || useRandomIter) {
-                    // Initialize `state` when either it is the first iteration or
-                    // using random sampling
-                    if (net is RNNModelScratch) {
-                        state = net.beginState(X.shape.shape[0].toInt(), device)
+            var previousBatchSize = 0
+            for (batch in dataset.getData(epochManager)) {
+                batch.use {
+                    epochManager.newSubManager().use { stepManager ->
+                        val x = batch.data.head().toDevice(device, true).also { it.attach(stepManager) }
+                        val labels = batch.labels.head().toDevice(device, true).also { it.attach(stepManager) }
+                        val y = labels.transpose().reshape(-1)
+                        val batchSize = x.shape[0].toInt()
+
+                        val carryState =
+                            if (!useRandomIter && previousBatchSize == batchSize) state else null
+                        val collector = trainer?.newGradientCollector() ?: manager.engine.newGradientCollector()
+                        collector.use { gc ->
+                            val (logits, nextState) =
+                                if (net is RNNModelScratch) {
+                                    net.forward(x, carryState ?: net.beginState(batchSize, device).also { it.attach(stepManager) })
+                                } else {
+                                    val inputs = NDList(x)
+                                    carryState?.let { inputs.addAll(it) }
+                                    val result =
+                                        trainer?.forward(inputs)
+                                            ?: (net as AbstractBlock).forward(ParameterStore(stepManager, false), inputs, true)
+                                    result.head() to result.subNDList(1)
+                                }
+                            val batchLoss = loss.evaluate(NDList(y), NDList(logits)).mean()
+                            gc.backward(batchLoss)
+                            metric.add(floatArrayOf(batchLoss.getFloat() * y.size(), y.size().toFloat()))
+                            val detached = NDList(nextState.map { it.stopGradient() })
+                            detached.attach(epochManager)
+                            state?.close()
+                            state = detached
+                        }
+                        gradClipping(net, 1, stepManager)
+                        updater(1, stepManager) // The loss is already averaged.
+                        previousBatchSize = batchSize
                     }
-                } else {
-                    // Detach state from previous graph to avoid backprop through history.
-                    val detachedState = NDList()
-                    for (s in state) {
-                        s.stopGradient()
-                        detachedState.add(s.duplicate())
-                    }
-                    state = detachedState
                 }
-                state?.attach(childManager)
-                val y = Y.transpose().reshape(Shape(-1)).toDevice(device, false)
-                X = X.toDevice(device, false)
-                Engine.getInstance().newGradientCollector().use { gc ->
-                    val yHat: NDArray
-//                    println(state)
-                    if (net is RNNModelScratch) {
-                        val pairResult = net.forward(X, state!!)
-                        yHat = pairResult.first
-                        state = pairResult.second
-                    } else {
-                        val pairResult: NDList =
-                            if (state == null) {
-                                // Begin state
-                                (net as AbstractBlock)
-                                    .forward(
-                                        ParameterStore(childManager, false),
-                                        NDList(X),
-                                        true,
-                                    )
-                            } else {
-                                (net as AbstractBlock)
-                                    .forward(
-                                        ParameterStore(childManager, false),
-                                        NDList(X).addAll(state),
-                                        true,
-                                    )
-                            }
-                        yHat = pairResult[0]
-                        state = pairResult.subNDList(1)
-                    }
-                    val l = loss.evaluate(NDList(y), NDList(yHat)).mean()
-                    gc.backward(l)
-                    metric.add(floatArrayOf(l.getFloat() * y.size(), y.size().toFloat()))
-                }
-                gradClipping(net, 1, childManager)
-                updater(1, childManager) // Since the `mean` function has been invoked
             }
         }
         return Pair(Math.exp((metric.get(0) / metric.get(1)).toDouble()), metric.get(1) / watch.stop())

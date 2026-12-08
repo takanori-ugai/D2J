@@ -9,6 +9,7 @@ import ai.djl.training.dataset.ArrayDataset
 import ai.djl.training.util.DownloadUtils
 import jp.live.ugai.d2j.timemachine.Vocab
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.ZipFile
@@ -20,25 +21,21 @@ object NMT {
     /**
      * Downloads and reads the raw English–French dataset text.
      *
-     * @return The raw dataset text, or null if the file entry is not found.
+     * @return The raw dataset text.
      */
-    fun readDataNMT(): String? {
-        DownloadUtils.download(
-            "http://d2l-data.s3-accelerate.amazonaws.com/fra-eng.zip",
-            "fra-eng.zip",
-        )
-        val zipFile = ZipFile(File("fra-eng.zip"))
-        val entries = zipFile.entries()
-        while (entries.hasMoreElements()) {
-            val entry = entries.nextElement()
-            if (entry.getName().contains("fra.txt")) {
-                zipFile.getInputStream(entry).use { stream ->
-                    return String(stream.readAllBytes(), StandardCharsets.UTF_8)
-                }
-            }
-        }
-        return null
+    fun readDataNMT(): String {
+        val archive = File("fra-eng.zip")
+        DownloadUtils.download("https://d2l-data.s3-accelerate.amazonaws.com/fra-eng.zip", archive.path)
+        return readCorpus(archive)
     }
+
+    internal fun readCorpus(archive: File): String =
+        ZipFile(archive).use { zip ->
+            val entry = zip.entries().asSequence().firstOrNull {
+                !it.isDirectory && it.name.substringAfterLast('/') == "fra.txt"
+            } ?: throw IOException("Translation archive '${archive.path}' does not contain fra.txt.")
+            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        }
 
     /**
      * Returns true when punctuation should be preceded by a space.
@@ -53,7 +50,7 @@ object NMT {
     ): Boolean {
         // Preprocess the English-French dataset.
         return listOf(',', '.', '!', '?').contains(currChar) &&
-            prevChar != ' '
+            !prevChar.isWhitespace()
     }
 
     /**
@@ -66,7 +63,7 @@ object NMT {
         // Replace non-breaking space with space, and convert uppercase letters to
         // lowercase ones
 
-        val text = rawText.replace('\u202f', ' ').replace("\\xa0".toRegex(), " ").lowercase(Locale.ROOT)
+        val text = rawText.replace('\u202f', ' ').replace('\u00a0', ' ').lowercase(Locale.ROOT)
 
         // Insert space between words and punctuation marks
         val out = StringBuilder()
@@ -92,22 +89,36 @@ object NMT {
         text: String,
         numExamples: Int?,
     ): Pair<List<List<String>>, List<List<String>>> {
+        require(numExamples == null || numExamples >= 0) { "numExamples must be nonnegative." }
         val source = mutableListOf<List<String>>()
         val target = mutableListOf<List<String>>()
-
-        var i = 0
-        for (line in text.split("\n")) {
-            if (numExamples != null && i > numExamples) {
+        for (line in text.lineSequence()) {
+            if (numExamples != null && source.size == numExamples) {
                 break
             }
-            val parts = line.split("\t")
-            if (parts.size == 2) {
-                source.add(parts[0].split(" "))
-                target.add(parts[1].split(" "))
+            val parts = line.split('\t', limit = 3)
+            if (parts.size != 2 || parts.any { it.isBlank() }) {
+                continue
             }
-            i += 1
+            source.add(tokenizeSentence(parts[0]))
+            target.add(tokenizeSentence(parts[1]))
         }
-        return Pair(source, target)
+        return source to target
+    }
+
+    private val whitespace = Regex("\\s+")
+
+    internal fun tokenizeSentence(sentence: String): List<String> =
+        sentence.trim().split(whitespace).filter { it.isNotEmpty() }
+
+    internal fun encodeSentence(
+        tokens: List<String>,
+        vocab: Vocab,
+        numSteps: Int,
+    ): Pair<List<Int>, Int> {
+        require(numSteps > 0) { "numSteps must leave room for <eos>." }
+        val ids = vocab.getIdxs(tokens.take(numSteps - 1)) + vocab.getIdx("<eos>")
+        return truncatePad(ids, numSteps, vocab.getIdx("<pad>")) to ids.size
     }
 
     /**
@@ -146,24 +157,17 @@ object NMT {
         numSteps: Int,
         manager: NDManager = NDManager.newBaseManager(),
     ): Pair<NDArray, NDArray> {
-        // Transform text sequences of machine translation into minibatches.
-        val linesIntArr = lines.map { vocab.getIdxs(it) }.toMutableList()
-        for (i in linesIntArr.indices) {
-            val temp: MutableList<Int> = linesIntArr[i].toMutableList()
-            temp.add(vocab.getIdx("<eos>"))
-            linesIntArr[i] = temp
-        }
-
-        val arr = manager.create(Shape(linesIntArr.size.toLong(), numSteps.toLong()), DataType.INT32)
-        var row = 0
-        for (line in linesIntArr) {
-            manager.create(truncatePad(line, numSteps, vocab.getIdx("<pad>")).toIntArray()).use { rowArr ->
-                arr.set(NDIndex("{}:", row), rowArr)
+        require(numSteps > 0) { "numSteps must leave room for <eos>." }
+        val array = manager.create(Shape(lines.size.toLong(), numSteps.toLong()), DataType.INT32)
+        val lengths = LongArray(lines.size)
+        for ((row, tokens) in lines.withIndex()) {
+            val (ids, length) = encodeSentence(tokens, vocab, numSteps)
+            manager.create(ids.toIntArray()).use { rowArray ->
+                array.set(NDIndex("{}:", row), rowArray)
             }
-            row += 1
+            lengths[row] = length.toLong()
         }
-        val validLen = arr.neq(vocab.getIdx("<pad>")).sum(intArrayOf(1))
-        return Pair(arr, validLen)
+        return array to manager.create(lengths)
     }
 
     /**
@@ -179,24 +183,24 @@ object NMT {
         numSteps: Int,
         numExamples: Int,
         manager: NDManager = NDManager.newBaseManager(),
+    ): Pair<ArrayDataset, Pair<Vocab, Vocab>> =
+        buildDatasetNMT(preprocessNMT(readDataNMT()), batchSize, numSteps, numExamples, manager)
+
+    internal fun buildDatasetNMT(
+        text: String,
+        batchSize: Int,
+        numSteps: Int,
+        numExamples: Int,
+        manager: NDManager,
     ): Pair<ArrayDataset, Pair<Vocab, Vocab>> {
-        // Return the iterator and the vocabularies of the translation dataset.
-        val text = preprocessNMT(readDataNMT()!!)
-        val pair = tokenizeNMT(text, numExamples)
-        val source = pair.first
-        val target = pair.second
+        val (source, target) = tokenizeNMT(text, numExamples)
+        require(source.isNotEmpty()) { "No valid translation pairs were selected." }
         val srcVocab =
             Vocab(source, 2, listOf("<pad>", "<bos>", "<eos>"))
         val tgtVocab = Vocab(target, 2, listOf("<pad>", "<bos>", "<eos>"))
 
-        var pairArr = buildArrayNMT(source, srcVocab, numSteps, manager)
-        val srcArr = pairArr.first
-        val srcValidLen = pairArr.second
-
-        pairArr = buildArrayNMT(target, tgtVocab, numSteps, manager)
-        val tgtArr = pairArr.first
-        val tgtValidLen = pairArr.second
-
+        val (srcArr, srcValidLen) = buildArrayNMT(source, srcVocab, numSteps, manager)
+        val (tgtArr, tgtValidLen) = buildArrayNMT(target, tgtVocab, numSteps, manager)
         val dataset =
             ArrayDataset
                 .Builder()

@@ -17,8 +17,7 @@ import jp.live.ugai.d2j.util.NDArrayUtils
 /**
  * Demonstrates training LSTM models on the TimeMachine dataset.
  */
-fun main() {
-    val manager = NDManager.newBaseManager()
+fun main() = NDManager.newBaseManager().use { manager ->
     val batchSize = 32
     val numSteps = 35
 
@@ -101,51 +100,6 @@ fun main() {
             manager.zeros(Shape(batchSize.toLong(), numHiddens.toLong()), DataType.FLOAT32, device),
         )
 
-    fun lstm(
-        inputs: NDArray,
-        state: NDList,
-        params: NDList,
-    ): Pair<NDArray, NDList> {
-        val weightXi = params[0]
-        val weightHi = params[1]
-        val biasI = params[2]
-        val weightXf = params[3]
-        val weightHf = params[4]
-        val biasF = params[5]
-        val weightXo = params[6]
-        val weightHo = params[7]
-        val biasO = params[8]
-        val weightXc = params[9]
-        val weightHc = params[10]
-        val biasC = params[11]
-        val weightHq = params[12]
-        val biasQ = params[13]
-        var hiddenState = state[0]
-        var cellState = state[1]
-        val outputs = NDList()
-        var inputStep: NDArray
-        var outputStep: NDArray
-        var inputGate: NDArray
-        var forgetGate: NDArray
-        var outputGate: NDArray
-        var candidateCell: NDArray
-        for (i in 0 until inputs.size(0)) {
-            inputStep = inputs[i]
-            inputGate = Activation.sigmoid(inputStep.dot(weightXi).add(hiddenState.dot(weightHi).add(biasI)))
-            forgetGate = Activation.sigmoid(inputStep.dot(weightXf).add(hiddenState.dot(weightHf).add(biasF)))
-            outputGate = Activation.sigmoid(inputStep.dot(weightXo).add(hiddenState.dot(weightHo).add(biasO)))
-            candidateCell = Activation.tanh(inputStep.dot(weightXc).add(hiddenState.dot(weightHc).add(biasC)))
-            cellState = forgetGate.mul(cellState).add(inputGate.mul(candidateCell))
-            hiddenState = outputGate.mul(Activation.tanh(cellState))
-            outputStep = hiddenState.dot(weightHq).add(biasQ)
-            outputs.add(outputStep)
-        }
-        return Pair(
-            if (outputs.size > 1) NDArrays.concat(outputs) else outputs[0],
-            NDList(hiddenState, cellState),
-        )
-    }
-
     val vocabSize = vocab!!.length()
     val numHiddens = 256
     val device = manager.device
@@ -155,7 +109,7 @@ fun main() {
 
     val getParamsFn = ::getLSTMParams
     val initLSTMStateFn = ::initLSTMState
-    val lstmFn = ::lstm
+    val lstmFn = ::lstmScratch
     val model = RNNModelScratch(vocabSize, numHiddens, device, getParamsFn, initLSTMStateFn, lstmFn)
     trainCh8(model, dataset, vocab, lr, numEpochs, device, false, manager)
 
@@ -169,4 +123,52 @@ fun main() {
             .build()
     val modelConcise = RNNModel(lstmLayer, vocab.length())
     trainCh8(modelConcise, dataset, vocab, lr, numEpochs, device, false, manager)
+}
+
+internal fun lstmScratch(
+    inputs: NDArray,
+    state: NDList,
+    params: NDList,
+): Pair<NDArray, NDList> {
+    require(inputs.shape.dimension() == 3 && inputs.size(0) > 0) {
+        "Scratch LSTM expects [steps, batch, features] with at least one time step."
+    }
+    val weightXi = params[0]
+    val weightHi = params[1]
+    val biasI = params[2]
+    val weightXf = params[3]
+    val weightHf = params[4]
+    val biasF = params[5]
+    val weightXo = params[6]
+    val weightHo = params[7]
+    val biasO = params[8]
+    val weightXc = params[9]
+    val weightHc = params[10]
+    val biasC = params[11]
+    val weightHq = params[12]
+    val biasQ = params[13]
+    var hiddenState = state[0]
+    var cellState = state[1]
+    val outputs = NDList()
+    var inputStep: NDArray
+    var outputStep: NDArray
+    var inputGate: NDArray
+    var forgetGate: NDArray
+    var outputGate: NDArray
+    var candidateCell: NDArray
+    for (i in 0 until inputs.size(0)) {
+        inputStep = inputs[i]
+        inputGate = Activation.sigmoid(inputStep.dot(weightXi).add(hiddenState.dot(weightHi).add(biasI)))
+        forgetGate = Activation.sigmoid(inputStep.dot(weightXf).add(hiddenState.dot(weightHf).add(biasF)))
+        outputGate = Activation.sigmoid(inputStep.dot(weightXo).add(hiddenState.dot(weightHo).add(biasO)))
+        candidateCell = Activation.tanh(inputStep.dot(weightXc).add(hiddenState.dot(weightHc).add(biasC)))
+        cellState = forgetGate.mul(cellState).add(inputGate.mul(candidateCell))
+        hiddenState = outputGate.mul(Activation.tanh(cellState))
+        outputStep = hiddenState.dot(weightHq).add(biasQ)
+        outputs.add(outputStep)
+    }
+    return Pair(
+        if (outputs.size > 1) NDArrays.concat(outputs) else outputs[0],
+        NDList(hiddenState, cellState),
+    )
 }

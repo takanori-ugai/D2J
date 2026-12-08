@@ -24,7 +24,6 @@ import jp.live.ugai.d2j.util.Accumulator
 import jp.live.ugai.d2j.util.NMT
 import jp.live.ugai.d2j.util.StopWatch
 import jp.live.ugai.d2j.util.TrainingChapter9
-import java.util.Locale
 
 /**
  * A utility object for Chapter 10 operations.
@@ -234,13 +233,10 @@ object Chap10Utils {
         vocab: Vocab,
         numSteps: Int,
     ): Pair<NDArray, NDArray> {
-        val tokens =
-            vocab.getIdxs(sentence.lowercase(Locale.getDefault()).split(" ")) +
-                listOf(vocab.getIdx("<eos>"))
-        val validLen = manager.create(longArrayOf(minOf(tokens.size, numSteps).toLong()))
-        val paddedTokens = NMT.truncatePad(tokens, numSteps, vocab.getIdx("<pad>"))
-        val tokenArray = manager.create(paddedTokens.toIntArray()).expandDims(0)
-        return Pair(tokenArray, validLen)
+        val tokens = NMT.tokenizeSentence(NMT.preprocessNMT(sentence))
+        val (ids, length) = NMT.encodeSentence(tokens, vocab, numSteps)
+        val tokenArray = manager.create(ids.toIntArray()).expandDims(0)
+        return tokenArray to manager.create(longArrayOf(length.toLong()))
     }
 
     /**

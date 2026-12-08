@@ -26,6 +26,7 @@ import ai.djl.training.tracker.Tracker
 import ai.djl.util.PairList
 import jp.live.ugai.d2j.attention.AdditiveAttention
 import jp.live.ugai.d2j.attention.AttentionDecoder
+import jp.live.ugai.d2j.attention.Chap10Utils.tokenizeAndPad
 import jp.live.ugai.d2j.attention.Chap10Utils.bleu
 import jp.live.ugai.d2j.lstm.EncoderDecoder
 import jp.live.ugai.d2j.timemachine.Vocab
@@ -39,7 +40,6 @@ import org.jetbrains.letsPlot.letsPlot
 import org.jetbrains.letsPlot.pos.positionIdentity
 import org.jetbrains.letsPlot.scale.scaleFillGradient
 import org.slf4j.LoggerFactory
-import java.util.Locale
 
 /**
  * Demonstrates sequence-to-sequence attention training and inference.
@@ -173,13 +173,7 @@ private fun runAttention() {
         numSteps: Int,
         saveAttentionWeights: Boolean,
     ): Pair<String, List<List<Pair<FloatArray, Shape>>>> {
-        val srcTokens =
-            srcVocab.getIdxs(srcSentence.lowercase(Locale.getDefault()).split(" ")) +
-                listOf(srcVocab.getIdx("<eos>"))
-        val encValidLen = manager.create(intArrayOf(minOf(srcTokens.size, numSteps)))
-        val truncateSrcTokens = NMT.truncatePad(srcTokens, numSteps, srcVocab.getIdx("<pad>"))
-        // Add the batch axis
-        val encX = manager.create(truncateSrcTokens.toIntArray()).expandDims(0)
+        val (encX, encValidLen) = tokenizeAndPad(manager, srcSentence, srcVocab, numSteps)
         val encOutputs = net.encoder.forward(ParameterStore(manager, false), NDList(encX, encValidLen), false)
         var decState = net.decoder.initState(encOutputs)
         // Add the batch axis

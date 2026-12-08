@@ -123,7 +123,6 @@ fun main() {
             model.newTrainer(config).use { trainer ->
                 trainer.initialize(Shape(batchSize0.toLong(), 1, imgSize0.toLong(), imgSize0.toLong()))
                 trainer.metrics = Metrics()
-                trainer.notifyListeners { listener -> listener.onTrainingBegin(trainer) }
                 for (epoch in 0 until 5) {
                     var batchIdx = 0
                     for (batch in trainer.iterateDataset(trainingSet)) {
@@ -200,7 +199,6 @@ fun main() {
                     }
                     trainer.notifyListeners { listener -> listener.onEpoch(trainer) }
                 }
-                trainer.notifyListeners { listener -> listener.onTrainingEnd(trainer) }
             }
             println("End of Training")
             manager.newSubManager().use { sub ->
@@ -238,7 +236,7 @@ fun main() {
  * @property numHiddens The numHiddens.
  */
 class PatchEmbedding(
-    imgSize: Int = 96,
+    private val imgSize: Int = 96,
     /**
      * The patchSize.
      */
@@ -248,6 +246,12 @@ class PatchEmbedding(
      */
     val numHiddens: Int = 512,
 ) : AbstractBlock() {
+    init {
+        require(imgSize > 0 && patchSize > 0 && imgSize % patchSize == 0) {
+            "imgSize ($imgSize) and patchSize ($patchSize) must be positive, and imgSize must be divisible by patchSize."
+        }
+    }
+
     /**
      * The numPatches.
      */
@@ -265,9 +269,6 @@ class PatchEmbedding(
             .build()
 
     init {
-        require(imgSize % patchSize == 0) {
-            "imgSize ($imgSize) must be divisible by patchSize ($patchSize)"
-        }
         addChildBlock("conv", conv)
     }
 
@@ -280,6 +281,7 @@ class PatchEmbedding(
         training: Boolean,
         params: PairList<String, Any>?,
     ): NDList {
+        validateImageShape(inputs.singletonOrThrow().shape)
         // Output shape: (batch size, no. of patches, no. of channels)
         val f = conv.forward(parameterStore, inputs, training, params).head()
         return NDList(f.reshape(Shape(f.shape[0], f.shape[1], -1)).transpose(0, 2, 1))
@@ -293,17 +295,24 @@ class PatchEmbedding(
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
-        require(inputShapes.size == 1) {
-            "PatchEmbedding expects a single input shape, got ${inputShapes.size}."
-        }
-        conv.initialize(manager, dataType, inputShapes[0])
+        val image = validateImageShape(inputShapes.single())
+        conv.initialize(manager, dataType, image)
     }
 
     /**
      * Executes getOutputShapes.
      */
-    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> =
-        arrayOf(Shape(inputShapes[0][0], numPatches.toLong(), numHiddens.toLong()))
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val image = validateImageShape(inputShapes.single())
+        return arrayOf(Shape(image[0], numPatches.toLong(), numHiddens.toLong()))
+    }
+
+    private fun validateImageShape(shape: Shape): Shape {
+        require(shape.dimension() == 4 && shape[2] == imgSize.toLong() && shape[3] == imgSize.toLong()) {
+            "PatchEmbedding expects [batch, channels, $imgSize, $imgSize], but received $shape."
+        }
+        return shape
+    }
 }
 
 /**
@@ -321,9 +330,9 @@ class ViTBlock(
     dropout: Float,
     useBias: Boolean = false,
 ) : AbstractBlock() {
-    val ln1 = LayerNorm.builder().build()
+    val ln1 = LayerNorm.builder().axis(2).build()
     val attention = MultiHeadAttention(numHiddens, numHeads, dropout, useBias)
-    val ln2 = LayerNorm.builder().build()
+    val ln2 = LayerNorm.builder().axis(2).build()
     val mlp = ViTMLP(mlpNumHiddens, numHiddens, dropout)
 
     init {

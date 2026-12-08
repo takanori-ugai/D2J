@@ -22,12 +22,12 @@ import ai.djl.training.ParameterStore
 import ai.djl.training.dataset.ArrayDataset
 import ai.djl.util.PairList
 import jp.live.ugai.d2j.attention.AttentionDecoder
+import jp.live.ugai.d2j.attention.Chap10Utils.tokenizeAndPad
 import jp.live.ugai.d2j.attention.MultiHeadAttention
 import jp.live.ugai.d2j.lstm.Encoder
 import jp.live.ugai.d2j.lstm.EncoderDecoder
 import jp.live.ugai.d2j.timemachine.Vocab
 import jp.live.ugai.d2j.util.NMT
-import java.util.Locale
 
 /**
  * Executes main.
@@ -798,13 +798,7 @@ fun predictSeq2Seq(
     saveAttentionWeights: Boolean,
 ): Pair<String, List<NDArray?>> {
     val manager = NDManager.newBaseManager()
-    val srcTokens =
-        srcVocab.getIdxs(srcSentence.lowercase(Locale.getDefault()).split(" ")) +
-            listOf(srcVocab.getIdx("<eos>"))
-    val encValidLen = manager.create(minOf(srcTokens.size, numSteps)).reshape(1)
-    val truncateSrcTokens = NMT.truncatePad(srcTokens, numSteps, srcVocab.getIdx("<pad>"))
-    // Add the batch axis
-    val encX = manager.create(truncateSrcTokens.toIntArray()).expandDims(0)
+    val (encX, encValidLen) = tokenizeAndPad(manager, srcSentence, srcVocab, numSteps)
     val encOutputs = net.encoder.forward(ParameterStore(manager, false), NDList(encX, encValidLen), false)
     var decState = net.decoder.initState(encOutputs)
     // Add the batch axis
