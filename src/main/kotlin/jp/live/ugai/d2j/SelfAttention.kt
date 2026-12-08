@@ -28,7 +28,7 @@ class SelfAttention(
     /**
      * Performs self-attention by using the same input as query, key, and value.
      *
-     * @param inputs NDList containing the input tensor and optional valid lengths.
+     * @param inputs Input tensor [batch, steps, features] and optional valid lengths [batch] or [batch, steps].
      * @return NDList containing the self-attention output.
      */
     override fun forwardInternal(
@@ -38,7 +38,8 @@ class SelfAttention(
         params: PairList<String, Any>?,
     ): NDList {
         val x = inputs[0]
-        val validLens = if (inputs.size > 1) inputs[1] else null
+        val validLens = inputs.getOrNull(1)
+        validateShapes(x.shape, validLens?.shape)
         val attentionInputs = NDList(x, x, x)
         if (validLens != null) {
             attentionInputs.add(validLens)
@@ -47,11 +48,12 @@ class SelfAttention(
     }
 
     /**
-     * Returns the output shape, which matches the input tensor shape.
+     * Returns the input batch and sequence dimensions with the projected feature dimension.
      */
     override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
-        // The output shape is the same as the input shape.
-        return arrayOf(inputShapes[0])
+        val shape = inputShapes[0]
+        validateShapes(shape, inputShapes.getOrNull(1))
+        return attention.getOutputShapes(arrayOf(shape, shape, shape))
     }
 
     /**
@@ -63,10 +65,22 @@ class SelfAttention(
         vararg inputShapes: Shape,
     ) {
         val shape = inputShapes[0]
+        validateShapes(shape, inputShapes.getOrNull(1))
         if (inputShapes.size > 1) {
             attention.initialize(manager, dataType, shape, shape, shape, inputShapes[1])
         } else {
             attention.initialize(manager, dataType, shape, shape, shape)
+        }
+    }
+
+    private fun validateShapes(input: Shape, validLens: Shape?) {
+        require(input.dimension() == 3) { "SelfAttention expects [batch, steps, features], but received $input." }
+        if (validLens != null) {
+            val perBatch = Shape(input[0])
+            val perQuery = Shape(input[0], input[1])
+            require(validLens == perBatch || validLens == perQuery) {
+                "SelfAttention expects valid lengths shaped $perBatch or $perQuery, but received $validLens."
+            }
         }
     }
 }

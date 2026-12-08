@@ -52,35 +52,22 @@ fun main() {
     System.setProperty("org.slf4j.simpleLogger.log.ai.djl.ndarray.index", "ERROR")
     System.setProperty("org.slf4j.simpleLogger.log.ai.djl.tensorflow", "WARN")
 
-    val manager = NDManager.newBaseManager()
-    val ps = ParameterStore(manager, false)
-    val vocabSize = 10
-    val embedSize = 8
-    val numHiddens = 16
-    val numLayers = 2
-    val batchSize = 4
-    val numSteps = 7
-    val encoder = Seq2SeqEncoder(vocabSize, embedSize, numHiddens, numLayers, 0f)
-    encoder.initialize(manager, DataType.FLOAT32, Shape(batchSize.toLong(), batchSize.toLong()))
-    val decoder = Seq2SeqAttentionDecoder(vocabSize.toLong(), embedSize, numHiddens, numLayers)
-    decoder.initialize(
-        manager,
-        DataType.FLOAT32,
-        Shape(batchSize.toLong(), numHiddens.toLong()),
-        Shape(batchSize.toLong(), batchSize.toLong(), numHiddens.toLong()),
-        Shape(1, batchSize.toLong(), (numHiddens + embedSize).toLong()),
-        Shape(4, numHiddens.toLong()),
-    )
-    val inputTokens = manager.zeros(Shape(batchSize.toLong(), numSteps.toLong()), DataType.INT64)
-    val output = encoder.forward(ps, NDList(inputTokens), false)
-    output.add(manager.create(0))
-    val state = decoder.initState(output)
-    println("State: $state")
-    val ff = decoder.forward(ps, NDList(inputTokens).addAll(state), false)
-    println(ff)
-    println(ff[0].shape) // (batch_size, num_steps, vocab_size) (4, 7, 10)
-    println(ff[1].shape) // (batch_size, num_steps, num_hiddens) (4, 7, 16)
-    println(ff[2][0].shape) // (batch_size, num_hiddens) (4, 16)
+    NDManager.newBaseManager().use { manager ->
+        val vocabSize = 10
+        val embedSize = 8
+        val numHiddens = 16
+        val numLayers = 2
+        val encoder = Seq2SeqEncoder(vocabSize, embedSize, numHiddens, numLayers, 0f)
+        val decoder = Seq2SeqAttentionDecoder(vocabSize.toLong(), embedSize, numHiddens, numLayers)
+        val model = EncoderDecoder(encoder, decoder)
+        val source = manager.zeros(Shape(4, 7), DataType.INT64)
+        val target = manager.zeros(Shape(4, 7), DataType.INT64)
+        val validLens = manager.create(intArrayOf(7, 6, 5, 4))
+        val inputs = NDList(source, target, validLens)
+        model.initialize(manager, DataType.FLOAT32, *inputs.shapes)
+        val outputs = model.forward(ParameterStore(manager, false), inputs, false)
+        println(outputs.shapes.contentToString())
+    }
     runAttention()
 }
 
@@ -189,14 +176,14 @@ private fun runAttention() {
         val srcTokens =
             srcVocab.getIdxs(srcSentence.lowercase(Locale.getDefault()).split(" ")) +
                 listOf(srcVocab.getIdx("<eos>"))
-        val encValidLen = manager.create(longArrayOf(srcTokens.size.toLong()))
+        val encValidLen = manager.create(intArrayOf(minOf(srcTokens.size, numSteps)))
         val truncateSrcTokens = NMT.truncatePad(srcTokens, numSteps, srcVocab.getIdx("<pad>"))
         // Add the batch axis
         val encX = manager.create(truncateSrcTokens.toIntArray()).expandDims(0)
         val encOutputs = net.encoder.forward(ParameterStore(manager, false), NDList(encX, encValidLen), false)
         var decState = net.decoder.initState(encOutputs)
         // Add the batch axis
-        var decX = manager.create(floatArrayOf(tgtVocab.getIdx("<bos>").toFloat())).expandDims(0)
+        var decX = manager.create(intArrayOf(tgtVocab.getIdx("<bos>"))).expandDims(0)
         val outputSeq: MutableList<Int> = mutableListOf()
         val attentionWeightSeq: MutableList<List<Pair<FloatArray, Shape>>> = mutableListOf()
         for (i in 0 until numSteps) {
@@ -241,15 +228,7 @@ private fun runAttention() {
 
     val pair = predictSeq2Seq(net, engs.last(), srcVocab, tgtVocab, numSteps, true)
     val attentions = pair.second
-    val matrix =
-        manager
-            .create(attentions[0].last().first)
-            .reshape(attentions[0].last().second)
-            .concat(manager.create(attentions[1].last().first).reshape(attentions[1].last().second))
-            .concat(manager.create(attentions[2].last().first).reshape(attentions[2].last().second))
-            .concat(manager.create(attentions[3].last().first).reshape(attentions[3].last().second))
-            .concat(manager.create(attentions[4].last().first).reshape(attentions[4].last().second))
-            .reshape(5, 10)
+    val matrix = seq2SeqAttentionMatrix(manager, attentions.map { it.single() })
     println(matrix)
     val seriesX = mutableListOf<Long>()
     val seriesY = mutableListOf<Long>()
@@ -275,11 +254,19 @@ private fun runAttention() {
     plot + ggsize(700, 200)
 }
 
+internal fun seq2SeqAttentionMatrix(
+    manager: NDManager,
+    steps: List<Pair<FloatArray, Shape>>,
+): NDArray {
+    val rows = steps.map { (weights, shape) -> manager.create(weights, Shape(1, shape.lastDimension)) }
+    return NDArrays.concat(NDList(rows), 0)
+}
+
 /**
  * Represents Seq2SeqAttentionDecoder.
  */
 class Seq2SeqAttentionDecoder(
-    vocabSize: Long,
+    private val vocabSize: Long,
     private val embedSize: Int,
     private val numHiddens: Int,
     private val numLayers: Int,
@@ -344,10 +331,20 @@ class Seq2SeqAttentionDecoder(
         vararg inputShapes: Shape,
     ) {
         embedding.initialize(manager, dataType, inputShapes[0])
-        attention.initialize(manager, DataType.FLOAT32, inputShapes[1], inputShapes[1])
-        val batchSize = inputShapes[0].get(0)
-        rnn.initialize(manager, DataType.FLOAT32, Shape(1, batchSize, (numHiddens + embedSize).toLong()))
-        linear.initialize(manager, DataType.FLOAT32, Shape(batchSize, numHiddens.toLong()))
+        val encoderOutputs = inputShapes[1]
+        val batchSize = inputShapes[0][0]
+        val hidden = numHiddens.toLong()
+        attention.initialize(manager, dataType, Shape(batchSize, 1, hidden), encoderOutputs)
+        rnn.initialize(manager, dataType, Shape(1, batchSize, hidden + embedSize))
+        linear.initialize(manager, dataType, Shape(batchSize, hidden))
+    }
+
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val tokens = inputShapes[0]
+        val encoderOutputs = inputShapes[1]
+        val hidden = inputShapes.getOrNull(2) ?: Shape(numLayers.toLong(), tokens[0], numHiddens.toLong())
+        val validLens = inputShapes.getOrNull(3) ?: Shape(tokens[0])
+        return arrayOf(tokens.add(vocabSize), encoderOutputs, hidden, validLens)
     }
 
     /**
@@ -372,7 +369,9 @@ class Seq2SeqAttentionDecoder(
 //        # Shape of the output X: (num_steps, batch_size, embed_size)
 //        X = self.embedding(X).permute(1, 0, 2)
         // The output `embeddedInputs` shape: (`batchSize`(4), `numSteps`(7), `embedSize`(8))
-        val embeddedInputs = embedding.forward(ps, NDList(input), training, params)[0].swapAxes(0, 1)
+        val embeddedInputs =
+            embedding.forward(ps, NDList(input), training, params).head()
+                .toType(hiddenState.dataType, false).swapAxes(0, 1)
         attentionWeightArr = mutableListOf()
         for (x in 0 until embeddedInputs.size(0)) {
             val query = hiddenState[-1].expandDims(1)
@@ -381,15 +380,14 @@ class Seq2SeqAttentionDecoder(
             val out = rnn.forward(ps, NDList(xArray.swapAxes(0, 1), hiddenState), training, params)
             hiddenState = out[1]
             outputs = if (outputs == null) out[0] else outputs.concat(out[0])
-//            println(attention.attentionWeights?.shape)
-//            println(attentionWeights)
-            if (attention.attentionWeights != null) {
-                attentionWeightArr.add(
-                    Pair(
-                        attention.attentionWeights!!.toFloatArray(),
-                        attention.attentionWeights!!.shape,
-                    ),
-                )
+            attention.attentionWeights?.let { weights ->
+                val snapshot =
+                    if (weights.dataType == DataType.FLOAT32) {
+                        weights.toFloatArray()
+                    } else {
+                        weights.toType(DataType.FLOAT32, false).use { it.toFloatArray() }
+                    }
+                attentionWeightArr.add(snapshot to weights.shape)
             }
         }
         val ret = linear.forward(ps, NDList(outputs), training)

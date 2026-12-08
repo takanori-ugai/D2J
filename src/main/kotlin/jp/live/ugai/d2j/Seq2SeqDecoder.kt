@@ -7,7 +7,6 @@ import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDArrays
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
-import ai.djl.ndarray.index.NDIndex
 import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
 import ai.djl.nn.core.Linear
@@ -20,7 +19,7 @@ import jp.live.ugai.d2j.lstm.Decoder
  * Represents Seq2SeqDecoder.
  */
 class Seq2SeqDecoder(
-    vocabSize: Int,
+    private val vocabSize: Int,
     embedSize: Int,
     numHiddens: Int,
     numLayers: Int,
@@ -73,34 +72,33 @@ class Seq2SeqDecoder(
         vararg inputShapes: Shape,
     ) {
         embedding.initialize(manager, dataType, inputShapes[0])
-        manager.newSubManager().use { sub ->
-            val shape: Shape = embedding.getOutputShapes(arrayOf(inputShapes[0]))[0]
-            val nd = sub.zeros(shape, dataType).swapAxes(0, 1)
-            val state = sub.zeros(inputShapes[1], dataType)
-            var context = state[NDIndex(-1)]
-            context =
-                context.broadcast(
-                    Shape(
-                        nd.shape.head(),
-                        context.shape.head(),
-                        context.shape[1],
-                    ),
-                )
-            // Broadcast `context` so it has the same `numSteps` as `X`
-            val xAndContext = NDArrays.concat(NDList(nd, context), 2)
-            rnn.initialize(manager, dataType, xAndContext.shape)
-            val rnnOutputShape: Shape = rnn.getOutputShapes(arrayOf(xAndContext.shape))[0]
-            dense.initialize(manager, dataType, rnnOutputShape)
-        }
+        val tokens = inputShapes[0]
+        val embedded = embedding.getOutputShapes(arrayOf(tokens))[0]
+        val context = inputShapes.getOrNull(2) ?: contextShape(inputShapes[1])
+        val recurrentInput = Shape(tokens[1], tokens[0], embedded.lastDimension + context.lastDimension)
+        rnn.initialize(manager, dataType, recurrentInput)
+        dense.initialize(manager, dataType, rnn.getOutputShapes(arrayOf(recurrentInput))[0])
     }
+
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val tokens = inputShapes[0]
+        val state = inputShapes[1]
+        val context = inputShapes.getOrNull(2) ?: contextShape(state)
+        return arrayOf(tokens.add(vocabSize.toLong()), state, context)
+    }
+
+    private fun contextShape(state: Shape): Shape = Shape(state[1], state[2])
 
     /**
      * Initializes decoder state from encoder outputs.
      */
-    override fun initState(encOutputs: NDList): NDList = NDList(encOutputs[1])
+    override fun initState(encOutputs: NDList): NDList {
+        val state = encOutputs[1]
+        return NDList(state, state[-1])
+    }
 
     /**
-     * Runs the decoder forward pass with attention context concatenated to embeddings.
+     * Concatenates the fixed encoder context to each token embedding.
      */
     override fun forwardInternal(
         parameterStore: ParameterStore,
@@ -108,35 +106,16 @@ class Seq2SeqDecoder(
         training: Boolean,
         params: PairList<String, Any>?,
     ): NDList {
-        var input = inputs.head()
-        var state = inputs[1]
-        // Embedding expects integer indices (int32/int64), not floats.
-        input = input.toType(DataType.INT64, false)
-        input =
-            embedding
-                .forward(parameterStore, NDList(input), training, params)
-                .head()
-                .swapAxes(0, 1)
-        var context = state[NDIndex(-1)]
-        // Broadcast `context` so it has the same `numSteps` as `input`
-        context =
-            context.broadcast(
-                Shape(
-                    input.shape.head(),
-                    context.shape.head(),
-                    context.shape[1],
-                ),
-            )
-        val xAndContext = NDArrays.concat(NDList(input, context), 2)
-        val rnnOutput =
-            rnn.forward(parameterStore, NDList(xAndContext, state), training)
-        var output = rnnOutput.head()
-        state = rnnOutput[1]
-        output =
-            dense
-                .forward(parameterStore, NDList(output), training)
-                .head()
-                .swapAxes(0, 1)
-        return NDList(output, state)
+        val tokens = inputs.head().toType(DataType.INT64, false)
+        val state = inputs[1]
+        val context = inputs.getOrNull(2) ?: state[-1]
+        val embedded =
+            embedding.forward(parameterStore, NDList(tokens), training, params).head()
+                .toType(state.dataType, false).swapAxes(0, 1)
+        val broadcastContext = context.broadcast(Shape(embedded.shape[0], context.shape[0], context.shape[1]))
+        val recurrentInput = NDArrays.concat(NDList(embedded, broadcastContext), 2)
+        val recurrentOutput = rnn.forward(parameterStore, NDList(recurrentInput, state), training, params)
+        val logits = dense.forward(parameterStore, NDList(recurrentOutput.head()), training, params).head()
+        return NDList(logits.swapAxes(0, 1), recurrentOutput[1], context)
     }
 }

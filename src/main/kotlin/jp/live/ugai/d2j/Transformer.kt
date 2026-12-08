@@ -1,8 +1,6 @@
 package jp.live.ugai.d2j
 
-import ai.djl.Device
 import ai.djl.Model
-import ai.djl.engine.Engine
 import ai.djl.modality.nlp.DefaultVocabulary
 import ai.djl.modality.nlp.Vocabulary
 import ai.djl.modality.nlp.embedding.TrainableWordEmbedding
@@ -20,24 +18,15 @@ import ai.djl.nn.core.Linear
 import ai.djl.nn.norm.BatchNorm
 import ai.djl.nn.norm.Dropout
 import ai.djl.nn.norm.LayerNorm
-import ai.djl.training.DefaultTrainingConfig
 import ai.djl.training.ParameterStore
-import ai.djl.training.Trainer
 import ai.djl.training.dataset.ArrayDataset
-import ai.djl.training.initializer.XavierInitializer
-import ai.djl.training.loss.Loss
-import ai.djl.training.optimizer.Optimizer
-import ai.djl.training.tracker.Tracker
 import ai.djl.util.PairList
 import jp.live.ugai.d2j.attention.AttentionDecoder
 import jp.live.ugai.d2j.attention.MultiHeadAttention
 import jp.live.ugai.d2j.lstm.Encoder
 import jp.live.ugai.d2j.lstm.EncoderDecoder
 import jp.live.ugai.d2j.timemachine.Vocab
-import jp.live.ugai.d2j.util.Accumulator
 import jp.live.ugai.d2j.util.NMT
-import jp.live.ugai.d2j.util.StopWatch
-import jp.live.ugai.d2j.util.TrainingChapter9
 import java.util.Locale
 
 /**
@@ -747,125 +736,53 @@ class TransformerDecoder(
  * Executes train.
  */
 fun train() {
-//        num_hiddens, num_blks, dropout = 256, 2, 0.2
-//        ffn_num_hiddens, num_heads = 64, 4
-    val manager = NDManager.newBaseManager()
+    Model.newInstance("transformer").use { model ->
+        val manager = model.ndManager
 
-    val numHiddens = 256
-    val numBlks = 2
-    val ffnNumHiddens = 64
-    val numHeads = 4
-    val batchSize = 2
-    val numEpochs = 30
-    val numSteps = 35
-    println(numSteps)
+        val numHiddens = 256
+        val numBlks = 2
+        val ffnNumHiddens = 64
+        val numHeads = 4
+        val batchSize = 2
+        val numEpochs = 30
+        val numSteps = 35
+        println(numSteps)
 
-    val dropout = 0.2f
-    val lr = 0.001f
-    val device = manager.device
+        val dropout = 0.2f
+        val lr = 0.001f
 
-    val dataNMT = NMT.loadDataNMT(batchSize, numSteps, 600)
-    val dataset: ArrayDataset = dataNMT.first
-    val srcVocab: Vocab = dataNMT.second.first
-    val tgtVocab: Vocab = dataNMT.second.second
+        val dataNMT = NMT.loadDataNMT(batchSize, numSteps, 600, manager)
+        val dataset: ArrayDataset = dataNMT.first
+        val srcVocab: Vocab = dataNMT.second.first
+        val tgtVocab: Vocab = dataNMT.second.second
 
-    val encoder =
-        TransformerEncoder(
-            srcVocab.length(),
-            numHiddens,
-            ffnNumHiddens.toLong(),
-            numHeads.toLong(),
-            numBlks,
-            dropout,
-            manager,
-        )
-    encoder.initialize(manager, DataType.FLOAT32, Shape(2, 35), Shape(2))
+        val encoder =
+            TransformerEncoder(
+                srcVocab.length(),
+                numHiddens,
+                ffnNumHiddens.toLong(),
+                numHeads.toLong(),
+                numBlks,
+                dropout,
+                manager,
+            )
+        encoder.initialize(manager, DataType.FLOAT32, Shape(2, 35), Shape(2))
 
-    val decoder = TransformerDecoder(tgtVocab.length(), numHiddens, ffnNumHiddens, numHeads, numBlks, dropout, manager)
-    decoder.initialize(manager, DataType.FLOAT32, Shape(2, 35, 256), Shape(2, 35, 256), Shape(2))
+        val decoder = TransformerDecoder(tgtVocab.length(), numHiddens, ffnNumHiddens, numHeads, numBlks, dropout, manager)
+        decoder.initialize(manager, DataType.FLOAT32, Shape(2, 35, 256), Shape(2, 35, 256), Shape(2))
 
-    val net = EncoderDecoder(encoder, decoder)
-    trainSeq2Seq(net, dataset, lr, numEpochs, tgtVocab, device)
+        val net = EncoderDecoder(encoder, decoder)
+        model.block = net
+        trainSeq2Seq(model, dataset, lr, numEpochs, tgtVocab)
 
-    val engs = arrayOf("go .", "i lost .", "he's calm .", "i'm home .")
-    val fras = arrayOf("va !", "j'ai perdu .", "il est calme .", "je suis chez moi .")
-    for (i in engs.indices) {
-        val pair = predictSeq2Seq(net, engs[i], srcVocab, tgtVocab, numSteps, false)
-        val translation: String = pair.first
-        println("%s => %s, bleu %.3f".format(engs[i], translation, bleu(translation, fras[i], 2)))
-    }
-}
-
-/**
- * Executes trainSeq2Seq.
- */
-fun trainSeq2Seq(
-    net: EncoderDecoder,
-    dataset: ArrayDataset,
-    lr: Float,
-    numEpochs: Int,
-    tgtVocab: Vocab,
-    device: Device,
-) {
-    val manager = NDManager.newBaseManager()
-    val loss: Loss = MaskedSoftmaxCELoss()
-    val lrt: Tracker = Tracker.fixed(lr)
-    val adam: Optimizer = Optimizer.adam().optLearningRateTracker(lrt).build()
-    val config: DefaultTrainingConfig =
-        DefaultTrainingConfig(loss)
-            .optOptimizer(adam) // Optimizer (loss function)
-            .optInitializer(XavierInitializer(), "")
-    val model: Model = Model.newInstance("")
-    model.block = net
-    val trainer: Trainer = model.newTrainer(config)
-//    val animator = Animator()
-    var watch: StopWatch
-    var metric: Accumulator
-    var lossValue = 0.0
-    var speed = 0.0
-    for (epoch in 1..numEpochs) {
-        watch = StopWatch()
-        metric = Accumulator(2) // Sum of training loss, no. of tokens
-        // Iterate over dataset
-        for (batch in dataset.getData(manager)) {
-            val sourceBatch: NDArray = batch.data.get(0)
-            val sourceValidLen: NDArray = batch.data.get(1)
-            val targetBatch: NDArray = batch.labels.get(0)
-            val targetValidLen: NDArray = batch.labels.get(1)
-            val bos: NDArray =
-                manager
-                    .full(Shape(targetBatch.shape[0]), tgtVocab.getIdx("<bos>"))
-                    .reshape(-1, 1)
-            val decInput: NDArray =
-                NDArrays.concat(
-                    NDList(bos, targetBatch.get(NDIndex(":, :-1"))),
-                    1,
-                ) // Teacher forcing
-            Engine.getInstance().newGradientCollector().use { gc ->
-                val yHat: NDArray =
-                    net
-                        .forward(
-                            ParameterStore(manager, false),
-                            NDList(sourceBatch, decInput, sourceValidLen),
-                            true,
-                        ).get(0)
-                val l = loss.evaluate(NDList(targetBatch, targetValidLen), NDList(yHat))
-                gc.backward(l)
-                metric.add(floatArrayOf(l.sum().getFloat(), targetValidLen.sum().getLong().toFloat()))
-            }
-            TrainingChapter9.gradClipping(net, 1, manager)
-            // Update parameters
-            trainer.step()
+        val engs = arrayOf("go .", "i lost .", "he's calm .", "i'm home .")
+        val fras = arrayOf("va !", "j'ai perdu .", "il est calme .", "je suis chez moi .")
+        for (i in engs.indices) {
+            val pair = predictSeq2Seq(net, engs[i], srcVocab, tgtVocab, numSteps, false)
+            val translation: String = pair.first
+            println("%s => %s, bleu %.3f".format(engs[i], translation, bleu(translation, fras[i], 2)))
         }
-        lossValue = metric.get(0).toDouble() / metric.get(1)
-        speed = metric.get(1) / watch.stop()
-//                if ((epoch + 1) % 10 == 0) {
-//            animator.add(epoch + 1, lossValue.toFloat(), "loss")
-//            animator.show()
-        println("${epoch + 1} : $lossValue")
-//                }
     }
-    println("loss: %.3f, %.1f tokens/sec on %s%n".format(lossValue, speed, device.toString()))
 }
 
 /**
@@ -884,7 +801,7 @@ fun predictSeq2Seq(
     val srcTokens =
         srcVocab.getIdxs(srcSentence.lowercase(Locale.getDefault()).split(" ")) +
             listOf(srcVocab.getIdx("<eos>"))
-    val encValidLen = manager.create(srcTokens.size).reshape(1)
+    val encValidLen = manager.create(minOf(srcTokens.size, numSteps)).reshape(1)
     val truncateSrcTokens = NMT.truncatePad(srcTokens, numSteps, srcVocab.getIdx("<pad>"))
     // Add the batch axis
     val encX = manager.create(truncateSrcTokens.toIntArray()).expandDims(0)

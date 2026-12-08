@@ -82,14 +82,7 @@ class EncoderDecoder(
                 decoder.initialize(manager, dataType, decInputShape, encOutShapes[1])
             }
             is Seq2SeqAttentionDecoder -> {
-                val timeMajor = encOutShapes[0]
-                val batchFirst =
-                    if (timeMajor.dimension() >= 2) {
-                        Shape(timeMajor[1], timeMajor[0], timeMajor[2])
-                    } else {
-                        timeMajor
-                    }
-                decoder.initialize(manager, dataType, decInputShape, batchFirst)
+                decoder.initialize(manager, dataType, *attentionDecoderInputShapes(decInputShape, encOutShapes))
             }
             is TransformerDecoder -> {
                 if (validLenShape == null) {
@@ -142,6 +135,15 @@ class EncoderDecoder(
         require(inputShapes.size >= 2) {
             "EncoderDecoder expects at least 2 input shapes: encoder input and decoder input."
         }
+        if (decoder is Seq2SeqAttentionDecoder) {
+            val encoderInputs = if (inputShapes.size > 2) arrayOf(inputShapes[0], inputShapes[2]) else arrayOf(inputShapes[0])
+            return decoder.getOutputShapes(attentionDecoderInputShapes(inputShapes[1], encoder.getOutputShapes(encoderInputs)))
+        }
+        if (decoder is Seq2SeqDecoder) {
+            val encoderInputs = if (inputShapes.size > 2) arrayOf(inputShapes[0], inputShapes[2]) else arrayOf(inputShapes[0])
+            val encoderState = encoder.getOutputShapes(encoderInputs)[1]
+            return decoder.getOutputShapes(arrayOf(inputShapes[1], encoderState))
+        }
         if (inputShapes.size > 2) {
             return decoder.getOutputShapes(arrayOf(inputShapes[1], inputShapes[2]))
         }
@@ -152,5 +154,15 @@ class EncoderDecoder(
                 "Provide an explicit state shape or implement encoder output shapes."
         }
         return decoder.getOutputShapes(arrayOf(inputShapes[1], encOutShapes[1]))
+    }
+
+    private fun attentionDecoderInputShapes(
+        tokens: Shape,
+        encoderOutputs: Array<Shape>,
+    ): Array<Shape> {
+        val timeMajor = encoderOutputs[0]
+        val encoderSequence = Shape(timeMajor[1], timeMajor[0], timeMajor[2])
+        val validLens = encoderOutputs.getOrNull(2) ?: Shape(timeMajor[1])
+        return arrayOf(tokens, encoderSequence, encoderOutputs[1], validLens)
     }
 }

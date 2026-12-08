@@ -144,6 +144,7 @@ object NMT {
         lines: List<List<String>>,
         vocab: Vocab,
         numSteps: Int,
+        manager: NDManager = NDManager.newBaseManager(),
     ): Pair<NDArray, NDArray> {
         // Transform text sequences of machine translation into minibatches.
         val linesIntArr = lines.map { vocab.getIdxs(it) }.toMutableList()
@@ -153,13 +154,12 @@ object NMT {
             linesIntArr[i] = temp
         }
 
-        val manager = NDManager.newBaseManager()
-
         val arr = manager.create(Shape(linesIntArr.size.toLong(), numSteps.toLong()), DataType.INT32)
         var row = 0
         for (line in linesIntArr) {
-            val rowArr = manager.create(truncatePad(line, numSteps, vocab.getIdx("<pad>")).toIntArray())
-            arr.set(NDIndex("{}:", row), rowArr)
+            manager.create(truncatePad(line, numSteps, vocab.getIdx("<pad>")).toIntArray()).use { rowArr ->
+                arr.set(NDIndex("{}:", row), rowArr)
+            }
             row += 1
         }
         val validLen = arr.neq(vocab.getIdx("<pad>")).sum(intArrayOf(1))
@@ -178,6 +178,7 @@ object NMT {
         batchSize: Int,
         numSteps: Int,
         numExamples: Int,
+        manager: NDManager = NDManager.newBaseManager(),
     ): Pair<ArrayDataset, Pair<Vocab, Vocab>> {
         // Return the iterator and the vocabularies of the translation dataset.
         val text = preprocessNMT(readDataNMT()!!)
@@ -188,11 +189,11 @@ object NMT {
             Vocab(source, 2, listOf("<pad>", "<bos>", "<eos>"))
         val tgtVocab = Vocab(target, 2, listOf("<pad>", "<bos>", "<eos>"))
 
-        var pairArr = buildArrayNMT(source, srcVocab, numSteps)
+        var pairArr = buildArrayNMT(source, srcVocab, numSteps, manager)
         val srcArr = pairArr.first
         val srcValidLen = pairArr.second
 
-        pairArr = buildArrayNMT(target, tgtVocab, numSteps)
+        pairArr = buildArrayNMT(target, tgtVocab, numSteps, manager)
         val tgtArr = pairArr.first
         val tgtValidLen = pairArr.second
 

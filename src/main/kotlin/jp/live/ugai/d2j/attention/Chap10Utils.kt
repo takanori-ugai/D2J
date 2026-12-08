@@ -81,14 +81,17 @@ object Chap10Utils {
                 out
             }
 
-        // Keep fully masked rows finite through softmax, then zero their weights.
+        // Add the mask to the scores to keep their gradients connected.
+        // Fully masked rows get zero weights after softmax.
         val hasValidKeys = mask.sum(intArrayOf(-1), true).use { it.gt(0) }
         val excludedKeys = mask.logicalNot().use { it.logicalAnd(hasValidKeys) }
         hasValidKeys.close()
         val out =
-            input.duplicate().use { maskedInput ->
-                excludedKeys.use { maskedInput.set(it, Float.NEGATIVE_INFINITY) }
-                maskedInput.softmax(-1).use { it.mul(mask) }
+            input.zerosLike().use { bias ->
+                excludedKeys.use { bias.set(it, Float.NEGATIVE_INFINITY) }
+                input.add(bias).use { maskedScores ->
+                    maskedScores.softmax(-1).use { it.mul(mask) }
+                }
             }
         arange.close()
         if (floatValidLens !== validLens) {
@@ -234,7 +237,7 @@ object Chap10Utils {
         val tokens =
             vocab.getIdxs(sentence.lowercase(Locale.getDefault()).split(" ")) +
                 listOf(vocab.getIdx("<eos>"))
-        val validLen = manager.create(longArrayOf(tokens.size.toLong()))
+        val validLen = manager.create(longArrayOf(minOf(tokens.size, numSteps).toLong()))
         val paddedTokens = NMT.truncatePad(tokens, numSteps, vocab.getIdx("<pad>"))
         val tokenArray = manager.create(paddedTokens.toIntArray()).expandDims(0)
         return Pair(tokenArray, validLen)
