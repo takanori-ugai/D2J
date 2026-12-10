@@ -28,7 +28,8 @@ class Seq2SeqTrainingTest {
             val lengths = manager.create(intArrayOf(2, 3))
             val decoderInput = manager.create(arrayOf(intArrayOf(2, 5, 3), intArrayOf(2, 4, 5)))
             val dataset =
-                ArrayDataset.Builder()
+                ArrayDataset
+                    .Builder()
                     .setData(source, lengths)
                     .optLabels(target, lengths)
                     .setSampling(2, false)
@@ -39,13 +40,21 @@ class Seq2SeqTrainingTest {
             val before = net.forward(store, inputs, false).head()
             val logProbs = before.logSoftmax(-1)
             val expectedLoss =
-                -(logProbs.getFloat(0, 0, 5) + logProbs.getFloat(0, 1, 3) +
-                    logProbs.getFloat(1, 0, 4) + logProbs.getFloat(1, 1, 5) + logProbs.getFloat(1, 2, 3)) / 5.0
+                -(
+                    logProbs.getFloat(0, 0, 5) + logProbs.getFloat(0, 1, 3) +
+                        logProbs.getFloat(1, 0, 4) + logProbs.getFloat(1, 1, 5) + logProbs.getFloat(1, 2, 3)
+                ) / 5.0
 
             val reportedLoss = trainSeq2Seq(model, dataset, 0.001f, 1, vocab)
             assertEquals(expectedLoss, requireNotNull(reportedLoss), 1e-6)
             val after = net.forward(store, inputs, false).head()
-            assertTrue(after.sub(before).abs().max().getFloat() > 0f)
+            assertTrue(
+                after
+                    .sub(before)
+                    .abs()
+                    .max()
+                    .getFloat() > 0f,
+            )
         }
     }
 
@@ -60,7 +69,8 @@ class Seq2SeqTrainingTest {
             val sourceLengths = manager.create(intArrayOf(2))
             val targetLengths = manager.create(intArrayOf(0))
             val dataset =
-                ArrayDataset.Builder()
+                ArrayDataset
+                    .Builder()
                     .setData(source, sourceLengths)
                     .optLabels(target, targetLengths)
                     .setSampling(1, false)

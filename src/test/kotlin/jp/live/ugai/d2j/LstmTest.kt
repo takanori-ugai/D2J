@@ -22,18 +22,43 @@ class LstmTest {
         val device = Device.cpu()
         NDManager.newBaseManager(device).use { manager ->
             val vocab = Vocab(listOf(listOf("t", "i", "m", "e", " ", "r", "a", "v", "l")), 1, emptyList())
-            val layer = LSTM.builder().setNumLayers(1).setStateSize(4).optReturnState(true).optBatchFirst(false).build()
+            val layer =
+                LSTM
+                    .builder()
+                    .setNumLayers(1)
+                    .setStateSize(4)
+                    .optReturnState(true)
+                    .optBatchFirst(false)
+                    .build()
             val net = RNNModel(layer, vocab.length())
-            val features = manager.create(arrayOf(intArrayOf(1, 2, 3), intArrayOf(2, 3, 4), intArrayOf(3, 4, 5), intArrayOf(4, 5, 6), intArrayOf(5, 6, 7)))
-            val labels = manager.create(arrayOf(intArrayOf(2, 3, 4), intArrayOf(3, 4, 5), intArrayOf(4, 5, 6), intArrayOf(5, 6, 7), intArrayOf(6, 7, 8)))
-            val dataset = ArrayDataset.Builder().setData(features).optLabels(labels).setSampling(2, false).build()
+            val features =
+                manager.create(
+                    arrayOf(intArrayOf(1, 2, 3), intArrayOf(2, 3, 4), intArrayOf(3, 4, 5), intArrayOf(4, 5, 6), intArrayOf(5, 6, 7)),
+                )
+            val labels =
+                manager.create(
+                    arrayOf(intArrayOf(2, 3, 4), intArrayOf(3, 4, 5), intArrayOf(4, 5, 6), intArrayOf(5, 6, 7), intArrayOf(6, 7, 8)),
+                )
+            val dataset =
+                ArrayDataset
+                    .Builder()
+                    .setData(features)
+                    .optLabels(labels)
+                    .setSampling(2, false)
+                    .build()
             net.initialize(manager, DataType.FLOAT32, Shape(2, 3))
             val weights = net.parameters.valueAt(0).array
             val before = weights.duplicate()
 
             TimeMachine.trainCh8(net, dataset, vocab, 1, 2, device, false, manager)
 
-            assertTrue(weights.sub(before).abs().max().getFloat() > 0f)
+            assertTrue(
+                weights
+                    .sub(before)
+                    .abs()
+                    .max()
+                    .getFloat() > 0f,
+            )
             val generated = TimeMachine.predictCh8("t", 2, net, vocab, device, manager)
             assertTrue(generated.startsWith("t"))
             assertTrue(generated.length > 1)
@@ -68,13 +93,25 @@ class LstmTest {
                     ::lstmScratch,
                 )
             val data = manager.create(arrayOf(intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 4), intArrayOf(4, 5)))
-            val dataset = ArrayDataset.Builder().setData(data).optLabels(data).setSampling(2, false).build()
+            val dataset =
+                ArrayDataset
+                    .Builder()
+                    .setData(data)
+                    .optLabels(data)
+                    .setSampling(2, false)
+                    .build()
             val outputWeights = net.params[12]
             val before = outputWeights.duplicate()
 
             TimeMachine.trainCh8(net, dataset, vocab, 1, 2, device, false, manager)
 
-            assertTrue(outputWeights.sub(before).abs().max().getFloat() > 0f)
+            assertTrue(
+                outputWeights
+                    .sub(before)
+                    .abs()
+                    .max()
+                    .getFloat() > 0f,
+            )
         }
     }
 

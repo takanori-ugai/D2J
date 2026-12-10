@@ -17,113 +17,114 @@ import jp.live.ugai.d2j.util.NDArrayUtils
 /**
  * Demonstrates training LSTM models on the TimeMachine dataset.
  */
-fun main() = NDManager.newBaseManager().use { manager ->
-    val batchSize = 32
-    val numSteps = 35
+fun main() =
+    NDManager.newBaseManager().use { manager ->
+        val batchSize = 32
+        val numSteps = 35
 
-    val dataset =
-        TimeMachineDataset
-            .Builder()
-            .setManager(manager)
-            .setMaxTokens(10000)
-            .setSampling(batchSize, false)
-            .setSteps(numSteps)
-            .build()
-    dataset.prepare()
-    val vocab = dataset.vocab
+        val dataset =
+            TimeMachineDataset
+                .Builder()
+                .setManager(manager)
+                .setMaxTokens(10000)
+                .setSampling(batchSize, false)
+                .setSteps(numSteps)
+                .build()
+        dataset.prepare()
+        val vocab = dataset.vocab
 
-    fun getLSTMParams(
-        vocabSize: Int,
-        numHiddens: Int,
-        device: Device,
-    ): NDList {
-        // Input gate parameters
-        var temp: NDList = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
-        val weightXi: NDArray = temp.get(0)
-        val weightHi: NDArray = temp.get(1)
-        val biasI: NDArray = temp.get(2)
+        fun getLSTMParams(
+            vocabSize: Int,
+            numHiddens: Int,
+            device: Device,
+        ): NDList {
+            // Input gate parameters
+            var temp: NDList = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
+            val weightXi: NDArray = temp.get(0)
+            val weightHi: NDArray = temp.get(1)
+            val biasI: NDArray = temp.get(2)
 
-        // Forget gate parameters
-        temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
-        val weightXf: NDArray = temp.get(0)
-        val weightHf: NDArray = temp.get(1)
-        val biasF: NDArray = temp.get(2)
+            // Forget gate parameters
+            temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
+            val weightXf: NDArray = temp.get(0)
+            val weightHf: NDArray = temp.get(1)
+            val biasF: NDArray = temp.get(2)
 
-        // Output gate parameters
-        temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
-        val weightXo: NDArray = temp.get(0)
-        val weightHo: NDArray = temp.get(1)
-        val biasO: NDArray = temp.get(2)
+            // Output gate parameters
+            temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
+            val weightXo: NDArray = temp.get(0)
+            val weightHo: NDArray = temp.get(1)
+            val biasO: NDArray = temp.get(2)
 
-        // Candidate memory cell parameters
-        temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
-        val weightXc: NDArray = temp.get(0)
-        val weightHc: NDArray = temp.get(1)
-        val biasC: NDArray = temp.get(2)
+            // Candidate memory cell parameters
+            temp = NDArrayUtils.three(manager, vocabSize, numHiddens, device)
+            val weightXc: NDArray = temp.get(0)
+            val weightHc: NDArray = temp.get(1)
+            val biasC: NDArray = temp.get(2)
 
-        // Output layer parameters
-        val weightHq: NDArray =
-            NDArrayUtils.normal(manager, Shape(numHiddens.toLong(), vocabSize.toLong()), device)
-        val biasQ: NDArray = manager.zeros(Shape(vocabSize.toLong()), DataType.FLOAT32, device)
+            // Output layer parameters
+            val weightHq: NDArray =
+                NDArrayUtils.normal(manager, Shape(numHiddens.toLong(), vocabSize.toLong()), device)
+            val biasQ: NDArray = manager.zeros(Shape(vocabSize.toLong()), DataType.FLOAT32, device)
 
-        // Attach gradients
-        val params =
-            NDList(
-                weightXi,
-                weightHi,
-                biasI,
-                weightXf,
-                weightHf,
-                biasF,
-                weightXo,
-                weightHo,
-                biasO,
-                weightXc,
-                weightHc,
-                biasC,
-                weightHq,
-                biasQ,
-            )
-        for (param in params) {
-            param.setRequiresGradient(true)
+            // Attach gradients
+            val params =
+                NDList(
+                    weightXi,
+                    weightHi,
+                    biasI,
+                    weightXf,
+                    weightHf,
+                    biasF,
+                    weightXo,
+                    weightHo,
+                    biasO,
+                    weightXc,
+                    weightHc,
+                    biasC,
+                    weightHq,
+                    biasQ,
+                )
+            for (param in params) {
+                param.setRequiresGradient(true)
+            }
+            return params
         }
-        return params
+
+        fun initLSTMState(
+            batchSize: Int,
+            numHiddens: Int,
+            device: Device,
+        ): NDList =
+            NDList(
+                manager.zeros(Shape(batchSize.toLong(), numHiddens.toLong()), DataType.FLOAT32, device),
+                manager.zeros(Shape(batchSize.toLong(), numHiddens.toLong()), DataType.FLOAT32, device),
+            )
+
+        val vocabSize = vocab!!.length()
+        val numHiddens = 256
+        val device = manager.device
+        val numEpochs = Integer.getInteger("MAX_EPOCH", 500)
+
+        val lr = 1
+
+        val getParamsFn = ::getLSTMParams
+        val initLSTMStateFn = ::initLSTMState
+        val lstmFn = ::lstmScratch
+        val model = RNNModelScratch(vocabSize, numHiddens, device, getParamsFn, initLSTMStateFn, lstmFn)
+        trainCh8(model, dataset, vocab, lr, numEpochs, device, false, manager)
+
+        val lstmLayer =
+            LSTM
+                .builder()
+                .setNumLayers(1)
+                .setStateSize(numHiddens)
+                .optReturnState(true)
+                .optBatchFirst(false)
+                .build()
+        val modelConcise = RNNModel(lstmLayer, vocab.length())
+        trainCh8(modelConcise, dataset, vocab, lr, numEpochs, device, false, manager)
     }
-
-    fun initLSTMState(
-        batchSize: Int,
-        numHiddens: Int,
-        device: Device,
-    ): NDList =
-        NDList(
-            manager.zeros(Shape(batchSize.toLong(), numHiddens.toLong()), DataType.FLOAT32, device),
-            manager.zeros(Shape(batchSize.toLong(), numHiddens.toLong()), DataType.FLOAT32, device),
-        )
-
-    val vocabSize = vocab!!.length()
-    val numHiddens = 256
-    val device = manager.device
-    val numEpochs = Integer.getInteger("MAX_EPOCH", 500)
-
-    val lr = 1
-
-    val getParamsFn = ::getLSTMParams
-    val initLSTMStateFn = ::initLSTMState
-    val lstmFn = ::lstmScratch
-    val model = RNNModelScratch(vocabSize, numHiddens, device, getParamsFn, initLSTMStateFn, lstmFn)
-    trainCh8(model, dataset, vocab, lr, numEpochs, device, false, manager)
-
-    val lstmLayer =
-        LSTM
-            .builder()
-            .setNumLayers(1)
-            .setStateSize(numHiddens)
-            .optReturnState(true)
-            .optBatchFirst(false)
-            .build()
-    val modelConcise = RNNModel(lstmLayer, vocab.length())
-    trainCh8(modelConcise, dataset, vocab, lr, numEpochs, device, false, manager)
-}
 
 internal fun lstmScratch(
     inputs: NDArray,

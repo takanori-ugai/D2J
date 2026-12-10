@@ -11,31 +11,32 @@ import kotlin.random.Random
 /**
  * Displays n-gram frequencies and demonstrates random and sequential sequence sampling.
  */
-fun main() = NDManager.newBaseManager().use { manager ->
-    // A line break in the corpus does not necessarily mark a sentence boundary.
-    val corpus = tokenize(readTimeMachine(), "word").flatten()
-    for (order in 1..3) {
-        val ngrams = corpus.windowed(order) { it.joinToString(" ") }
-        val frequencies = Vocab(listOf(ngrams), -1, emptyList()).tokenFreqs
-        println("${frequencies.size} distinct ${order}-grams")
-        for ((token, count) in frequencies.take(10)) {
-            println("$token: $count")
+fun main() =
+    NDManager.newBaseManager().use { manager ->
+        // A line break in the corpus does not necessarily mark a sentence boundary.
+        val corpus = tokenize(readTimeMachine(), "word").flatten()
+        for (order in 1..3) {
+            val ngrams = corpus.windowed(order) { it.joinToString(" ") }
+            val frequencies = Vocab(listOf(ngrams), -1, emptyList()).tokenFreqs
+            println("${frequencies.size} distinct $order-grams")
+            for ((token, count) in frequencies.take(10)) {
+                println("$token: $count")
+            }
+        }
+
+        val example = List(35) { it }
+        println("Random batches")
+        for (batch in seqDataIterRandom(example, 2, 5, manager)) {
+            println("X: ${batch[0]}")
+            println("Y: ${batch[1]}")
+        }
+
+        println("Sequential batches")
+        for (batch in seqDataIterSequential(example, 2, 5, manager)) {
+            println("X: ${batch[0]}")
+            println("Y: ${batch[1]}")
         }
     }
-
-    val example = List(35) { it }
-    println("Random batches")
-    for (batch in seqDataIterRandom(example, 2, 5, manager)) {
-        println("X: ${batch[0]}")
-        println("Y: ${batch[1]}")
-    }
-
-    println("Sequential batches")
-    for (batch in seqDataIterSequential(example, 2, 5, manager)) {
-        println("X: ${batch[0]}")
-        println("Y: ${batch[1]}")
-    }
-}
 
 /**
  * Generates complete minibatches of shuffled subsequences.

@@ -2,7 +2,6 @@ package jp.live.ugai.d2j.timemachine
 
 import ai.djl.Device
 import ai.djl.Model
-import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
 import ai.djl.ndarray.types.DataType
@@ -146,7 +145,13 @@ object TimeMachine {
                     outputs.add(vocab.getIdx(c.toString()))
                 }
                 repeat(numPreds) {
-                    outputs.add(forwardStep().head().argMax(1).getLong(0L).toInt())
+                    outputs.add(
+                        forwardStep()
+                            .head()
+                            .argMax(1)
+                            .getLong(0L)
+                            .toInt(),
+                    )
                 }
             }
 
@@ -270,8 +275,16 @@ object TimeMachine {
             for (batch in dataset.getData(epochManager)) {
                 batch.use {
                     epochManager.newSubManager().use { stepManager ->
-                        val x = batch.data.head().toDevice(device, true).also { it.attach(stepManager) }
-                        val labels = batch.labels.head().toDevice(device, true).also { it.attach(stepManager) }
+                        val x =
+                            batch.data
+                                .head()
+                                .toDevice(device, true)
+                                .also { it.attach(stepManager) }
+                        val labels =
+                            batch.labels
+                                .head()
+                                .toDevice(device, true)
+                                .also { it.attach(stepManager) }
                         val y = labels.transpose().reshape(-1)
                         val batchSize = x.shape[0].toInt()
 
