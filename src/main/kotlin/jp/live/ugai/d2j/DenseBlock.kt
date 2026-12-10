@@ -223,9 +223,10 @@ class DenseBlock(
      */
     override fun getOutputShapes(inputs: Array<Shape>): Array<Shape> {
         val input = validateFeatures(inputs.single())
-        val output = children.values().fold(input) { features, block ->
-            concatenateShapes(features, block.getOutputShapes(arrayOf(features)).single())
-        }
+        val output =
+            children.values().fold(input) { features, block ->
+                concatenateShapes(features, block.getOutputShapes(arrayOf(features)).single())
+            }
         return arrayOf(output)
     }
 
@@ -253,8 +254,10 @@ class DenseBlock(
         return shape
     }
 
-    private fun concatenateShapes(features: Shape, next: Shape): Shape =
-        Shape(features[0], features[1] + next[1], features[2], features[3])
+    private fun concatenateShapes(
+        features: Shape,
+        next: Shape,
+    ): Shape = Shape(features[0], features[1] + next[1], features[2], features[3])
 
     companion object {
         private const val VERSION: Byte = 1

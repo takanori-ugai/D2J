@@ -25,7 +25,14 @@ class LanguageTest {
 
             val batches = seqDataIterRandom(corpus, 2, 2, manager, lastOffset)
             assertEquals(3, batches.size)
-            val starts = batches.flatMap { batch -> batch[0].toIntArray().toList().chunked(2).map { it.first() } }
+            val starts =
+                batches.flatMap { batch ->
+                    batch[0]
+                        .toIntArray()
+                        .toList()
+                        .chunked(2)
+                        .map { it.first() }
+                }
             assertEquals(listOf(1, 3, 5, 7, 9, 11), starts.sorted())
             batches.forEach { assertShiftedTargets(it, Shape(2, 2)) }
 
@@ -62,7 +69,10 @@ class LanguageTest {
         }
     }
 
-    private fun assertShiftedTargets(batch: NDList, shape: Shape) {
+    private fun assertShiftedTargets(
+        batch: NDList,
+        shape: Shape,
+    ) {
         assertEquals(shape, batch[0].shape)
         assertEquals(shape, batch[1].shape)
         val inputs = batch[0].toIntArray()

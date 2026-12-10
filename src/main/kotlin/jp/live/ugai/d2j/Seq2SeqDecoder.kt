@@ -110,8 +110,11 @@ class Seq2SeqDecoder(
         val state = inputs[1]
         val context = inputs.getOrNull(2) ?: state[-1]
         val embedded =
-            embedding.forward(parameterStore, NDList(tokens), training, params).head()
-                .toType(state.dataType, false).swapAxes(0, 1)
+            embedding
+                .forward(parameterStore, NDList(tokens), training, params)
+                .head()
+                .toType(state.dataType, false)
+                .swapAxes(0, 1)
         val broadcastContext = context.broadcast(Shape(embedded.shape[0], context.shape[0], context.shape[1]))
         val recurrentInput = NDArrays.concat(NDList(embedded, broadcastContext), 2)
         val recurrentOutput = rnn.forward(parameterStore, NDList(recurrentInput, state), training, params)

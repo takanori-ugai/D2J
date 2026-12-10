@@ -26,8 +26,8 @@ import ai.djl.training.tracker.Tracker
 import ai.djl.util.PairList
 import jp.live.ugai.d2j.attention.AdditiveAttention
 import jp.live.ugai.d2j.attention.AttentionDecoder
-import jp.live.ugai.d2j.attention.Chap10Utils.tokenizeAndPad
 import jp.live.ugai.d2j.attention.Chap10Utils.bleu
+import jp.live.ugai.d2j.attention.Chap10Utils.tokenizeAndPad
 import jp.live.ugai.d2j.lstm.EncoderDecoder
 import jp.live.ugai.d2j.timemachine.Vocab
 import jp.live.ugai.d2j.util.Accumulator
@@ -364,8 +364,11 @@ class Seq2SeqAttentionDecoder(
 //        X = self.embedding(X).permute(1, 0, 2)
         // The output `embeddedInputs` shape: (`batchSize`(4), `numSteps`(7), `embedSize`(8))
         val embeddedInputs =
-            embedding.forward(ps, NDList(input), training, params).head()
-                .toType(hiddenState.dataType, false).swapAxes(0, 1)
+            embedding
+                .forward(ps, NDList(input), training, params)
+                .head()
+                .toType(hiddenState.dataType, false)
+                .swapAxes(0, 1)
         attentionWeightArr = mutableListOf()
         for (x in 0 until embeddedInputs.size(0)) {
             val query = hiddenState[-1].expandDims(1)

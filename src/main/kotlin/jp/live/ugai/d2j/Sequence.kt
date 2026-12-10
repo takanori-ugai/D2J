@@ -46,7 +46,8 @@ fun main() {
         val labels = series[NDIndex("{}:", tau)].reshape(-1, 1)
 
         val dataset =
-            ArrayDataset.Builder()
+            ArrayDataset
+                .Builder()
                 .setData(features[NDIndex(":{}", nTrain)])
                 .optLabels(labels[NDIndex(":{}", nTrain)])
                 .setSampling(16, true)
@@ -93,14 +94,18 @@ internal fun recursiveForecast(
     }
 }
 
-internal fun forecastRmse(actual: FloatArray, predictions: FloatArray): Double {
+internal fun forecastRmse(
+    actual: FloatArray,
+    predictions: FloatArray,
+): Double {
     require(actual.isNotEmpty() && actual.size == predictions.size) {
         "RMSE requires the same nonzero number of observations and predictions."
     }
-    val squaredError = actual.indices.sumOf { index ->
-        val error = actual[index].toDouble() - predictions[index]
-        error * error
-    }
+    val squaredError =
+        actual.indices.sumOf { index ->
+            val error = actual[index].toDouble() - predictions[index]
+            error * error
+        }
     return sqrt(squaredError / actual.size)
 }
 

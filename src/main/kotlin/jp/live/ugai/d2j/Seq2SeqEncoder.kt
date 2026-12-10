@@ -95,7 +95,10 @@ class Seq2SeqEncoder(
                     indices.close()
                 }
             }
-        val recurrentType = rnn.parameters.valueAt(0).array.dataType
+        val recurrentType =
+            rnn.parameters
+                .valueAt(0)
+                .array.dataType
         val recurrentInput = embedded.swapAxes(0, 1).toType(recurrentType, false)
         val stateShape = Shape(numLayers.toLong(), recurrentInput.shape[1], numHiddens.toLong())
         val initialState = recurrentInput.manager.zeros(stateShape, recurrentType)
@@ -155,7 +158,10 @@ class Seq2SeqEncoder(
         return inputShapes[0].also { validateShapes(it, inputShapes.getOrNull(1)) }
     }
 
-    private fun validateShapes(tokens: Shape, validLens: Shape?) {
+    private fun validateShapes(
+        tokens: Shape,
+        validLens: Shape?,
+    ) {
         require(tokens.dimension() == 2 && tokens[0] > 0 && tokens[1] > 0) {
             "Seq2SeqEncoder expects a nonempty [batch, steps] token tensor, but received $tokens."
         }
@@ -164,7 +170,10 @@ class Seq2SeqEncoder(
         }
     }
 
-    private fun readValidLengths(validLens: NDArray, steps: Long): LongArray {
+    private fun readValidLengths(
+        validLens: NDArray,
+        steps: Long,
+    ): LongArray {
         val integers = asIntegerTensor(validLens, "Valid lengths")
         val lengths =
             try {
@@ -178,7 +187,10 @@ class Seq2SeqEncoder(
         return lengths
     }
 
-    private fun asIntegerTensor(values: NDArray, name: String): NDArray {
+    private fun asIntegerTensor(
+        values: NDArray,
+        name: String,
+    ): NDArray {
         val dataType = values.dataType
         require(dataType.isInteger || dataType.isFloating) { "$name must contain integer values." }
         if (dataType == DataType.INT64) {

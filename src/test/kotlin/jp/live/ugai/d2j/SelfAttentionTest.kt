@@ -17,7 +17,12 @@ class SelfAttentionTest {
         NDManager.newBaseManager(Device.cpu()).use { manager ->
             val attention = SelfAttention(4, 2, 0f)
             val shape = Shape(2, 3, 3)
-            val input = manager.arange(18).toType(DataType.FLOAT32, false).reshape(shape).div(10)
+            val input =
+                manager
+                    .arange(18)
+                    .toType(DataType.FLOAT32, false)
+                    .reshape(shape)
+                    .div(10)
             val validLens = manager.create(intArrayOf(2, 2))
             val store = ParameterStore(manager, false)
             attention.initialize(manager, DataType.FLOAT32, shape, validLens.shape)
