@@ -146,8 +146,7 @@ class MultiHeadAttention(
     /**
      * Executes getOutputShapes.
      */
-    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> =
-        weightOutput.getOutputShapes(arrayOf(inputShapes[0]))
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> = weightOutput.getOutputShapes(arrayOf(inputShapes[0]))
 
     /**
      * Executes initializeChildBlocks.

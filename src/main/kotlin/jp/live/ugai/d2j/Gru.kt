@@ -17,45 +17,46 @@ import jp.live.ugai.d2j.util.NDArrayUtils
 /**
  * Trains scratch and DJL GRU language models on the Time Machine corpus.
  */
-fun main() = NDManager.newBaseManager().use { manager ->
+fun main() =
+    NDManager.newBaseManager().use { manager ->
 
-    val batchSize = 32
-    val numSteps = 35
+        val batchSize = 32
+        val numSteps = 35
 
-    val dataset =
-        TimeMachineDataset
-            .Builder()
-            .setManager(manager)
-            .setMaxTokens(10000)
-            .setSampling(batchSize, false)
-            .setSteps(numSteps)
-            .build()
-    dataset.prepare()
-    val vocab = dataset.vocab
+        val dataset =
+            TimeMachineDataset
+                .Builder()
+                .setManager(manager)
+                .setMaxTokens(10000)
+                .setSampling(batchSize, false)
+                .setSteps(numSteps)
+                .build()
+        dataset.prepare()
+        val vocab = dataset.vocab
 
-    val vocabSize = vocab!!.length()
-    val numHiddens = 256
-    val device = manager.device
-    val numEpochs = Integer.getInteger("MAX_EPOCH", 500)
+        val vocabSize = vocab!!.length()
+        val numHiddens = 256
+        val device = manager.device
+        val numEpochs = Integer.getInteger("MAX_EPOCH", 500)
 
-    val lr = 1
+        val lr = 1
 
-    println("Scratch GRU")
-    val modelScratch = createScratchGru(manager, vocabSize, numHiddens, device)
-    trainCh8(modelScratch, dataset, vocab, lr, numEpochs, device, false, manager)
+        println("Scratch GRU")
+        val modelScratch = createScratchGru(manager, vocabSize, numHiddens, device)
+        trainCh8(modelScratch, dataset, vocab, lr, numEpochs, device, false, manager)
 
-    println("DJL GRU")
-    val gruLayer =
-        GRU
-            .builder()
-            .setNumLayers(1)
-            .setStateSize(numHiddens)
-            .optReturnState(true)
-            .optBatchFirst(false)
-            .build()
-    val modelConcise = RNNModel(gruLayer, vocab.length())
-    trainCh8(modelConcise, dataset, vocab, lr, numEpochs, device, false, manager)
-}
+        println("DJL GRU")
+        val gruLayer =
+            GRU
+                .builder()
+                .setNumLayers(1)
+                .setStateSize(numHiddens)
+                .optReturnState(true)
+                .optBatchFirst(false)
+                .build()
+        val modelConcise = RNNModel(gruLayer, vocab.length())
+        trainCh8(modelConcise, dataset, vocab, lr, numEpochs, device, false, manager)
+    }
 
 internal fun createScratchGru(
     manager: NDManager,

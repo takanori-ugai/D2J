@@ -31,9 +31,10 @@ object NMT {
 
     internal fun readCorpus(archive: File): String =
         ZipFile(archive).use { zip ->
-            val entry = zip.entries().asSequence().firstOrNull {
-                !it.isDirectory && it.name.substringAfterLast('/') == "fra.txt"
-            } ?: throw IOException("Translation archive '${archive.path}' does not contain fra.txt.")
+            val entry =
+                zip.entries().asSequence().firstOrNull {
+                    !it.isDirectory && it.name.substringAfterLast('/') == "fra.txt"
+                } ?: throw IOException("Translation archive '${archive.path}' does not contain fra.txt.")
             zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         }
 
@@ -108,8 +109,7 @@ object NMT {
 
     private val whitespace = Regex("\\s+")
 
-    internal fun tokenizeSentence(sentence: String): List<String> =
-        sentence.trim().split(whitespace).filter { it.isNotEmpty() }
+    internal fun tokenizeSentence(sentence: String): List<String> = sentence.trim().split(whitespace).filter { it.isNotEmpty() }
 
     internal fun encodeSentence(
         tokens: List<String>,
@@ -183,8 +183,7 @@ object NMT {
         numSteps: Int,
         numExamples: Int,
         manager: NDManager = NDManager.newBaseManager(),
-    ): Pair<ArrayDataset, Pair<Vocab, Vocab>> =
-        buildDatasetNMT(preprocessNMT(readDataNMT()), batchSize, numSteps, numExamples, manager)
+    ): Pair<ArrayDataset, Pair<Vocab, Vocab>> = buildDatasetNMT(preprocessNMT(readDataNMT()), batchSize, numSteps, numExamples, manager)
 
     internal fun buildDatasetNMT(
         text: String,

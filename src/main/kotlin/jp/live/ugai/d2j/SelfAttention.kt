@@ -73,7 +73,10 @@ class SelfAttention(
         }
     }
 
-    private fun validateShapes(input: Shape, validLens: Shape?) {
+    private fun validateShapes(
+        input: Shape,
+        validLens: Shape?,
+    ) {
         require(input.dimension() == 3) { "SelfAttention expects [batch, steps, features], but received $input." }
         if (validLens != null) {
             val perBatch = Shape(input[0])

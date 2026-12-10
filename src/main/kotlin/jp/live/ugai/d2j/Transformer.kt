@@ -8,7 +8,6 @@ import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDArrays
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
-import ai.djl.ndarray.index.NDIndex
 import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
 import ai.djl.nn.AbstractBlock
@@ -666,7 +665,9 @@ class TransformerDecoder(
         val state = NDList(encOutputs, encValidLens)
         val position = inputs.getOrNull(3)?.shape?.get(1) ?: 0L
         val embedded =
-            embedding.forward(ps, NDList(inputTokens), training, params).head()
+            embedding
+                .forward(ps, NDList(inputTokens), training, params)
+                .head()
                 .mul(Math.sqrt(numHiddens.toDouble()))
         var outX = posEncoding.forwardAt(ps, embedded, position, training, params).head()
         attentionWeightsArr1 = mutableListOf()

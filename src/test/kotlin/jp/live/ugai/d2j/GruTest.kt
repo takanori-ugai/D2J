@@ -37,13 +37,25 @@ class GruTest {
             val net = createScratchGru(manager, vocab.length(), 2, device)
             val features = manager.create(arrayOf(intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 4), intArrayOf(4, 5)))
             val labels = manager.create(arrayOf(intArrayOf(2, 3), intArrayOf(3, 4), intArrayOf(4, 5), intArrayOf(5, 1)))
-            val dataset = ArrayDataset.Builder().setData(features).optLabels(labels).setSampling(2, false).build()
+            val dataset =
+                ArrayDataset
+                    .Builder()
+                    .setData(features)
+                    .optLabels(labels)
+                    .setSampling(2, false)
+                    .build()
             val projection = net.params[9]
             val before = projection.duplicate()
 
             TimeMachine.trainCh8(net, dataset, vocab, 1, 1, device, false, manager)
 
-            assertTrue(projection.sub(before).abs().max().getFloat() > 0f)
+            assertTrue(
+                projection
+                    .sub(before)
+                    .abs()
+                    .max()
+                    .getFloat() > 0f,
+            )
             val generated = TimeMachine.predictCh8("t", 2, net, vocab, device, manager)
             assertTrue(generated.startsWith("t") && generated.length > 1)
         }

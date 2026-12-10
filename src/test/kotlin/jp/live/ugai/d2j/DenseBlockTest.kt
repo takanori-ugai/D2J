@@ -78,7 +78,14 @@ class DenseBlockTest {
             assertEquals(2, block.children.size())
             val convolutionBiases = block.parameters.filter { "Conv2d_bias" in it.key }
             assertEquals(2, convolutionBiases.size)
-            assertTrue(convolutionBiases.all { it.value.array.gradient.abs().sum().getFloat() > 0f })
+            assertTrue(
+                convolutionBiases.all {
+                    it.value.array.gradient
+                        .abs()
+                        .sum()
+                        .getFloat() > 0f
+                },
+            )
         }
     }
 
