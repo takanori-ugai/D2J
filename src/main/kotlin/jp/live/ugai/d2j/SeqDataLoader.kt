@@ -73,7 +73,9 @@ class SeqDataLoader(
         batchSize: Int,
         numSteps: Int,
         manager: NDManager,
-    ): List<NDList> = jp.live.ugai.d2j.seqDataIterRandom(corpus, batchSize, numSteps, manager)
+    ): List<NDList> =
+        jp.live.ugai.d2j
+            .seqDataIterRandom(corpus, batchSize, numSteps, manager)
 
     /**
      * Generate a minibatch of subsequences using sequential partitioning.
@@ -83,7 +85,9 @@ class SeqDataLoader(
         batchSize: Int,
         numSteps: Int,
         manager: NDManager,
-    ): List<NDList> = jp.live.ugai.d2j.seqDataIterSequential(corpus, batchSize, numSteps, manager)
+    ): List<NDList> =
+        jp.live.ugai.d2j
+            .seqDataIterSequential(corpus, batchSize, numSteps, manager)
 
     companion object {
         /**
