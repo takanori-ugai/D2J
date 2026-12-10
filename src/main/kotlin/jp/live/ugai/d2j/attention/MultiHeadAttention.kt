@@ -45,7 +45,7 @@ fun main() {
  * Represents MultiHeadAttention.
  */
 class MultiHeadAttention(
-    numHiddens: Int,
+    private val numHiddens: Int,
     private val numHeads: Int,
     dropout: Float,
     useBias: Boolean,
@@ -146,8 +146,7 @@ class MultiHeadAttention(
     /**
      * Executes getOutputShapes.
      */
-    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> =
-        weightOutput.getOutputShapes(arrayOf(inputShapes[0]))
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> = weightOutput.getOutputShapes(arrayOf(inputShapes[0]))
 
     /**
      * Executes initializeChildBlocks.
@@ -157,41 +156,21 @@ class MultiHeadAttention(
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
-        manager.newSubManager().use { sub ->
-            var queries = sub.zeros(inputShapes[0], dataType)
-            var keys = sub.zeros(inputShapes[1], dataType)
-            var values = sub.zeros(inputShapes[2], dataType)
-            val hasValidLens = inputShapes.size > 3
-            var validLens = if (hasValidLens) sub.zeros(inputShapes[3], dataType) else null
-            if (validLens != null) {
-                validLens = validLens.repeat(0, numHeads.toLong())
-            }
-            val ps = ParameterStore(sub, false)
-            weightQuery.initialize(manager, dataType, queries.shape)
-            weightKey.initialize(manager, dataType, keys.shape)
-            weightValue.initialize(manager, dataType, values.shape)
-            queries = Chap10Utils.transposeQkv(weightQuery.forward(ps, NDList(queries), false)[0], numHeads)
-            keys = Chap10Utils.transposeQkv(weightKey.forward(ps, NDList(keys), false)[0], numHeads)
-            values = Chap10Utils.transposeQkv(weightValue.forward(ps, NDList(values), false)[0], numHeads)
-            val list =
-                if (validLens == null) {
-                    attention.initialize(sub, dataType, queries.shape, keys.shape, values.shape)
-                    NDList(queries, keys, values)
-                } else {
-                    val inputList = NDList(queries, keys, values, validLens)
-                    attention.initialize(
-                        sub,
-                        dataType,
-                        inputList[0].shape,
-                        inputList[1].shape,
-                        inputList[2].shape,
-                        inputList[3].shape,
-                    )
-                    inputList
-                }
-            val output: NDArray = attention.forward(ps, list, false).head()
-            val outputConcat: NDArray = Chap10Utils.transposeOutput(output, numHeads)
-            weightOutput.initialize(manager, dataType, outputConcat.shape)
-        }
+        val (queryShape, keyShape, valueShape) = inputShapes
+        weightQuery.initialize(manager, dataType, queryShape)
+        weightKey.initialize(manager, dataType, keyShape)
+        weightValue.initialize(manager, dataType, valueShape)
+
+        val headSize = (numHiddens / numHeads).toLong()
+        val attentionShapes =
+            arrayOf(
+                Shape(queryShape[0] * numHeads, queryShape[1], headSize),
+                Shape(keyShape[0] * numHeads, keyShape[1], headSize),
+                Shape(valueShape[0] * numHeads, valueShape[1], headSize),
+            )
+        attention.initialize(manager, dataType, *attentionShapes)
+        val attentionOutput = attention.getOutputShapes(attentionShapes).single()
+        val outputShape = Shape(attentionOutput[0] / numHeads, attentionOutput[1], attentionOutput[2] * numHeads)
+        weightOutput.initialize(manager, dataType, outputShape)
     }
 }

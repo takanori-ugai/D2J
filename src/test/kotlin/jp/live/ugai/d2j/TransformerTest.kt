@@ -24,7 +24,10 @@ class TransformerTest {
             val store = ParameterStore(manager, false)
             val initialState = decoder.initState(NDList(source, validLength))
 
-            fun decode(state: NDList, vararg tokens: Int): NDList {
+            fun decode(
+                state: NDList,
+                vararg tokens: Int,
+            ): NDList {
                 val input = manager.create(tokens).expandDims(0)
                 return decoder.forward(store, NDList(input).apply { addAll(state) }, false)
             }

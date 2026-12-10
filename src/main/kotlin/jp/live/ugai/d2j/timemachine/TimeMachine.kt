@@ -2,7 +2,6 @@ package jp.live.ugai.d2j.timemachine
 
 import ai.djl.Device
 import ai.djl.Model
-import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
 import ai.djl.ndarray.types.DataType
@@ -28,6 +27,8 @@ import java.net.URI
  * Singleton for TimeMachine.
  */
 object TimeMachine {
+    private const val DOWNLOAD_TIMEOUT_MILLIS = 15_000
+
     /**
      * Splits text lines into tokens based on the specified tokenization strategy.
      *
@@ -51,8 +52,10 @@ object TimeMachine {
      * @return The raw text lines from the dataset.
      */
     fun readTimeMachine(): List<String> {
-        val url = URI("http://d2l-data.s3-accelerate.amazonaws.com/timemachine.txt").toURL()
-        return BufferedReader(InputStreamReader(url.openStream())).use { inp ->
+        val connection = URI("https://d2l-data.s3-accelerate.amazonaws.com/timemachine.txt").toURL().openConnection()
+        connection.connectTimeout = DOWNLOAD_TIMEOUT_MILLIS
+        connection.readTimeout = DOWNLOAD_TIMEOUT_MILLIS
+        return BufferedReader(InputStreamReader(connection.getInputStream(), Charsets.UTF_8)).use { inp ->
             inp.readLines().map { line ->
                 line.replace("[^A-Za-z]+".toRegex(), " ").trim().lowercase(java.util.Locale.getDefault())
             }
@@ -101,61 +104,66 @@ object TimeMachine {
         manager: NDManager,
     ): String {
         require(prefix.isNotEmpty()) { "Text generation requires a nonempty prefix." }
-        val outputs = mutableListOf(vocab.getIdx(prefix.first().toString()))
-        val getInput = {
-            manager
-                .create(outputs[outputs.size - 1])
-                .toDevice(device, false)
-                .reshape(Shape(1, 1))
+        return manager.newSubManager(device).use { predictionManager ->
+            val outputs = mutableListOf(vocab.getIdx(prefix.first().toString()))
+            val getInput = {
+                predictionManager.create(intArrayOf(outputs.last()), Shape(1, 1))
+            }
+            when (net) {
+                is RNNModelScratch -> {
+                    var state: NDList = net.beginState(1, device).also { it.attach(predictionManager) }
+                    for (c in prefix.substring(1)) { // Warm-up period
+                        state = net.forward(getInput(), state).second
+                        outputs.add(vocab.getIdx("" + c))
+                    }
+                    repeat(numPreds) {
+                        val pair = net.forward(getInput(), state)
+                        val y = pair.first
+                        state = pair.second
+                        outputs.add(
+                            y
+                                .argMax(1)
+                                .reshape(Shape(1))
+                                .getLong(0L)
+                                .toInt(),
+                        )
+                    }
+                }
+
+                is AbstractBlock -> {
+                    val store = ParameterStore(predictionManager, false)
+                    var state: NDList? = null
+
+                    fun forwardStep(): NDList {
+                        val inputs = NDList(getInput())
+                        state?.let { inputs.addAll(it) }
+                        val result = net.forward(store, inputs, false)
+                        state = result.subNDList(1)
+                        return result
+                    }
+
+                    for (c in prefix.drop(1)) {
+                        forwardStep()
+                        outputs.add(vocab.getIdx(c.toString()))
+                    }
+                    repeat(numPreds) {
+                        outputs.add(
+                            forwardStep()
+                                .head()
+                                .argMax(1)
+                                .getLong(0L)
+                                .toInt(),
+                        )
+                    }
+                }
+
+                else -> {
+                    throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
+                }
+            }
+
+            outputs.joinToString("") { vocab.idxToToken[it] }
         }
-        when (net) {
-            is RNNModelScratch -> {
-                var state: NDList = net.beginState(1, device)
-                for (c in prefix.substring(1)) { // Warm-up period
-                    state = net.forward(getInput(), state).second
-                    outputs.add(vocab.getIdx("" + c))
-                }
-                repeat(numPreds) {
-                    val pair = net.forward(getInput(), state)
-                    val y = pair.first
-                    state = pair.second
-                    outputs.add(
-                        y
-                            .argMax(1)
-                            .reshape(Shape(1))
-                            .getLong(0L)
-                            .toInt(),
-                    )
-                }
-            }
-
-            is AbstractBlock -> {
-                val store = ParameterStore(manager, false)
-                var state: NDList? = null
-
-                fun forwardStep(): NDList {
-                    val inputs = NDList(getInput())
-                    state?.let { inputs.addAll(it) }
-                    val result = net.forward(store, inputs, false)
-                    state = result.subNDList(1)
-                    return result
-                }
-
-                for (c in prefix.drop(1)) {
-                    forwardStep()
-                    outputs.add(vocab.getIdx(c.toString()))
-                }
-                repeat(numPreds) {
-                    outputs.add(forwardStep().head().argMax(1).getLong(0L).toInt())
-                }
-            }
-
-            else -> {
-                throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
-            }
-        }
-
-        return outputs.joinToString("") { vocab.idxToToken[it] }
     }
 
     /**
@@ -167,7 +175,9 @@ object TimeMachine {
      * @param lr The learning rate.
      * @param numEpochs The number of training epochs.
      * @param device The device to train on.
-     * @param useRandomIter Whether to use random sampling in the data iterator.
+     * @param useRandomIter Reset the recurrent state for every batch when true. Use false
+     *   only when each row in a batch continues the corresponding row in the preceding
+     *   batch of the same size. The dataset sampler determines the batch order.
      * @param manager The NDManager for array allocation.
      */
     fun trainCh8(
@@ -238,7 +248,9 @@ object TimeMachine {
      * @param loss The loss function.
      * @param updater Parameter update function.
      * @param device The device to train on.
-     * @param useRandomIter Whether to use random sampling in the data iterator.
+     * @param useRandomIter Reset the recurrent state for every batch when true. Use false
+     *   only when each row in a batch continues the corresponding row in the preceding
+     *   batch of the same size. The dataset sampler determines the batch order.
      * @param manager The NDManager for array allocation.
      * @return A pair of (perplexity, tokens per second).
      */
@@ -270,8 +282,16 @@ object TimeMachine {
             for (batch in dataset.getData(epochManager)) {
                 batch.use {
                     epochManager.newSubManager().use { stepManager ->
-                        val x = batch.data.head().toDevice(device, true).also { it.attach(stepManager) }
-                        val labels = batch.labels.head().toDevice(device, true).also { it.attach(stepManager) }
+                        val x =
+                            batch.data
+                                .head()
+                                .toDevice(device, true)
+                                .also { it.attach(stepManager) }
+                        val labels =
+                            batch.labels
+                                .head()
+                                .toDevice(device, true)
+                                .also { it.attach(stepManager) }
                         val y = labels.transpose().reshape(-1)
                         val batchSize = x.shape[0].toInt()
 
@@ -305,7 +325,9 @@ object TimeMachine {
                 }
             }
         }
-        return Pair(Math.exp((metric.get(0) / metric.get(1)).toDouble()), metric.get(1) / watch.stop())
+        val tokenCount = metric.get(1)
+        require(tokenCount > 0) { "Training dataset produced no tokens for this epoch." }
+        return Pair(Math.exp((metric.get(0) / tokenCount).toDouble()), tokenCount / watch.stop())
     }
 
     /**
