@@ -71,6 +71,7 @@ fun maskedSoftmax(
     if (mask == null) return logits.softmax(-1)
     val negativeInfinity = logits.manager.full(Shape(), Float.NEGATIVE_INFINITY, logits.dataType)
     val keep = mask.broadcast(logits.shape)
+    keep.attach(logits.manager)
     val masked = NDArrays.where(keep, logits, negativeInfinity)
     val hasEntries =
         keep

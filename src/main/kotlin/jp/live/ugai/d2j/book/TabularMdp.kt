@@ -1,8 +1,5 @@
 package jp.live.ugai.d2j.book
 
-import org.apache.commons.math3.linear.Array2DRowRealMatrix
-import org.apache.commons.math3.linear.ArrayRealVector
-import org.apache.commons.math3.linear.LUDecomposition
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -51,24 +48,45 @@ class TabularMdp(
     fun policyValue(policy: Array<DoubleArray>): DoubleArray {
         require(discount < 1.0)
         validatePolicy(policy)
-        val system =
+        val transitions =
             Array(states) { state ->
                 DoubleArray(states) { next ->
-                    val transition =
-                        policy[state].indices.sumOf { action ->
-                            policy[state][action] * probabilities[state][action][next]
-                        }
-                    (if (state == next) 1.0 else 0.0) - discount * transition
+                    if (state == next) {
+                        0.0
+                    } else {
+                        discount *
+                            policy[state].indices.sumOf { action ->
+                                policy[state][action] * probabilities[state][action][next]
+                            }
+                    }
                 }
             }
         val expected =
             DoubleArray(states) { state ->
                 policy[state].indices.sumOf { action -> policy[state][action] * rewards[state][action] }
             }
-        return LUDecomposition(
-            Array2DRowRealMatrix(system, false),
-            Double.MIN_VALUE,
-        ).solver.solve(ArrayRealVector(expected, false)).toArray()
+        // Each Bellman row has sum 1 - discount. Track that sum during elimination
+        // so a small pivot is never formed by subtracting nearly equal numbers.
+        val rowSum = DoubleArray(states) { 1.0 - discount }
+        for (state in 0 until states) {
+            val remaining = state + 1 until states
+            val pivot = rowSum[state] + remaining.sumOf { transitions[state][it] }
+            rowSum[state] /= pivot
+            expected[state] /= pivot
+            for (next in remaining) transitions[state][next] /= pivot
+            for (row in remaining) {
+                val weight = transitions[row][state]
+                rowSum[row] += weight * rowSum[state]
+                expected[row] += weight * expected[state]
+                for (next in remaining) {
+                    if (next != row) transitions[row][next] += weight * transitions[state][next]
+                }
+            }
+        }
+        for (state in states - 1 downTo 0) {
+            expected[state] += (state + 1 until states).sumOf { transitions[state][it] * expected[it] }
+        }
+        return expected
     }
 
     internal fun validatePolicy(policy: Array<DoubleArray>) {

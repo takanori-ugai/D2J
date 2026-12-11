@@ -13,6 +13,7 @@ import ai.djl.nn.Block
 import ai.djl.nn.convolutional.Conv1d
 import ai.djl.nn.core.Linear
 import ai.djl.training.ParameterStore
+import ai.djl.training.initializer.Initializer
 import ai.djl.util.PairList
 import kotlin.math.exp
 import kotlin.math.ln
@@ -35,14 +36,16 @@ fun decayMask(logDecay: NDArray): NDArray {
     return logMask.sub(future.mul(1e8f)).exp()
 }
 
-fun unitLast(x: NDArray): NDArray =
-    x.div(
-        x
+fun unitLast(x: NDArray): NDArray {
+    val inputs = if (x.dataType == DataType.FLOAT16) x.toType(DataType.FLOAT32, false) else x
+    val norm =
+        inputs
             .square()
             .sum(intArrayOf(-1), true)
             .maximum(1e-12f)
-            .sqrt(),
-    )
+            .sqrt()
+    return inputs.div(norm).toType(x.dataType, false)
+}
 
 fun chunkedMemory(
     query: NDArray,
@@ -131,6 +134,22 @@ class GatedMatrixAttention(
                 .build(),
         )
 
+    init {
+        decay.setInitializer(
+            Initializer { manager, shape, dtype ->
+                val bias =
+                    DoubleArray(heads.toInt()) { index ->
+                        val tau = exp(ln(tauMin) + ln(tauMax / tauMin) * index / (heads - 1).coerceAtLeast(1))
+                        -ln(Math.expm1(1 / tau))
+                    }
+                manager.newSubManager().use { temporary ->
+                    temporary.ret(temporary.create(bias, shape).toType(dtype, false))
+                }
+            },
+            "bias",
+        )
+    }
+
     override fun getOutputShapes(inputShapes: Array<Shape>) = inputShapes
 
     override fun initializeChildBlocks(
@@ -142,15 +161,6 @@ class GatedMatrixAttention(
         for (layer in listOf(qkv, decay, gate, output)) layer.initialize(manager, dataType, *inputShapes)
         beta?.initialize(manager, dataType, *inputShapes)
         convLayer.initialize(manager, dataType, Shape(batch, 3 * width, time))
-        val bias =
-            FloatArray(heads.toInt()) { index ->
-                val tau = exp(ln(tauMin) + ln(tauMax / tauMin) * index / (heads - 1).coerceAtLeast(1))
-                (-ln(Math.expm1(1 / tau))).toFloat()
-            }
-        decay.parameters
-            .get("bias")
-            .array
-            .set(bias)
     }
 
     override fun forwardInternal(
@@ -247,7 +257,7 @@ fun associativeRecall(
                 slot.indices.sortedBy { slot[it] }
             } else {
                 val first = (0 until pairs).shuffled(random)
-                (0 until pairs + rebind).sortedBy { if (it < pairs) first[it].toDouble() else first[it - pairs] + gap - 0.5 }
+                (0 until pairs + rebind).sortedBy { if (it < pairs) first[it].toDouble() else first[it - pairs].toDouble() + gap - 0.5 }
             }
         for ((slot, i) in writes.withIndex()) {
             tokens[row * steps + slot * 2] = (values + selected[if (i < pairs) i else i - pairs]).toLong()

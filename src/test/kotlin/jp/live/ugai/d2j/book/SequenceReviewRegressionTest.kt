@@ -15,6 +15,82 @@ import kotlin.math.ln
 
 class SequenceReviewRegressionTest {
     @Test
+    fun emittedSpecialIdsSurviveAttemptedTraining() {
+        val tokenizer = BytePairTokenizer(Regex("[a-z]+"))
+        val ids = tokenizer.encode("<pad><bos><eos>", allowSpecial = true)
+        assertThrows(IllegalStateException::class.java) { tokenizer.train("11", 257) }
+        assertEquals("<pad><bos><eos>", tokenizer.decode(ids))
+    }
+
+    @Test
+    fun maskedSoftmaxReleasesIntermediatesWithLogits() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            val mask = manager.create(booleanArrayOf(true, false))
+            val count = manager.managedArrays.size
+            repeat(3) {
+                manager.newSubManager().use { batch ->
+                    val output = maskedSoftmax(batch.zeros(Shape(2, 2)), mask)
+                    assertEquals(batch, output.manager)
+                    assertArrayEquals(floatArrayOf(1f, 0f, 1f, 0f), output.toFloatArray(), 0f)
+                }
+                assertEquals(manager, mask.manager)
+                assertEquals(count, manager.managedArrays.size)
+            }
+        }
+    }
+
+    @Test
+    fun normalizesZeroAndLargeHalfVectors() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            val input = manager.create(floatArrayOf(0f, 0f, 60000f, 60000f), Shape(2, 2)).toType(DataType.FLOAT16, false)
+            val output = unitLast(input)
+            assertEquals(DataType.FLOAT16, output.dataType)
+            assertArrayEquals(floatArrayOf(0f, 0f, 0.7071f, 0.7071f), output.toType(DataType.FLOAT32, false).toFloatArray(), 0.001f)
+        }
+    }
+
+    @Test
+    fun initializesDecayBiasInEachParameterType() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            for (dtype in listOf(DataType.FLOAT16, DataType.FLOAT32, DataType.FLOAT64)) {
+                val block = GatedMatrixAttention(4, 2)
+                block.initialize(manager, dtype, Shape(1, 4, 4))
+                val bias =
+                    block.parameters
+                        .single { it.key.endsWith("decay_bias") }
+                        .value.array
+                assertEquals(dtype, bias.dataType)
+                val expected = doubleArrayOf(4.0, 256.0).map { -ln(Math.expm1(1.0 / it)) }.toDoubleArray()
+                assertArrayEquals(expected, bias.toType(DataType.FLOAT64, false).toDoubleArray(), 0.002)
+            }
+        }
+    }
+
+    @Test
+    fun maximumGapKeepsRebindingsAfterInitialWrites() {
+        NDManager.newBaseManager(Device.cpu()).use { manager ->
+            val recall = associativeRecall(kotlin.random.Random(1), manager, 1, 2, 10, 2, 2, 2, Int.MAX_VALUE)
+            val tokens = recall.tokens.toLongArray()
+            val lastWrite = (0 until 8 step 2).associate { tokens[it] to tokens[it + 1] }
+            assertArrayEquals(tokens.takeLast(2).map(lastWrite::getValue).toLongArray(), recall.targets.toLongArray())
+        }
+    }
+
+    @Test
+    fun solvesAsymmetricTransitionsWithSignedRewards() {
+        val transitions = arrayOf(arrayOf(doubleArrayOf(0.5, 0.5)), arrayOf(doubleArrayOf(0.25, 0.75)))
+        val mdp = TabularMdp(transitions, arrayOf(doubleArrayOf(2.0), doubleArrayOf(-1.0)), 0.5)
+        assertArrayEquals(doubleArrayOf(16.0 / 7, -8.0 / 7), mdp.policyValue(Array(2) { doubleArrayOf(1.0) }), 1e-14)
+    }
+
+    @Test
+    fun solvesCoupledStatesAtLargestDiscountBelowOne() {
+        val discount = Math.nextDown(1.0)
+        val mdp = TabularMdp(Array(2) { arrayOf(doubleArrayOf(0.5, 0.5)) }, Array(2) { doubleArrayOf(1.0) }, discount)
+        assertArrayEquals(DoubleArray(2) { 1.0 / (1.0 - discount) }, mdp.policyValue(Array(2) { doubleArrayOf(1.0) }), 2.0)
+    }
+
+    @Test
     fun preservesUnmatchedTokenizerText() {
         val tokenizer = BytePairTokenizer(Regex("[a-z]+"))
         val text = "  a b! 日本語"

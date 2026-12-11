@@ -8,11 +8,17 @@ class BytePairTokenizer(
     private val pattern: Regex? = null,
 ) {
     private val tokens = MutableList(256) { byteArrayOf(it.toByte()) }
+    private var emittedSpecial = false
     val merges = linkedMapOf<Long, Int>()
     val vocabularySize: Int get() = tokens.size
-    val pad: Int get() = vocabularySize
-    val bos: Int get() = vocabularySize + 1
-    val eos: Int get() = vocabularySize + 2
+    val pad: Int get() = specialId(0)
+    val bos: Int get() = specialId(1)
+    val eos: Int get() = specialId(2)
+
+    private fun specialId(offset: Int): Int {
+        emittedSpecial = true
+        return vocabularySize + offset
+    }
 
     private fun pair(
         left: Int,
@@ -58,6 +64,7 @@ class BytePairTokenizer(
         size: Int,
     ) {
         require(merges.isEmpty() && size >= 256)
+        check(!emittedSpecial) { "Training would invalidate previously emitted special token IDs" }
         val groups = chunks(text).groupingBy { it }.eachCount()
         val ids = groups.keys.map(::bytes).toMutableList()
         val frequencies = groups.values.toIntArray()
@@ -106,12 +113,17 @@ class BytePairTokenizer(
     ): List<Int> {
         require(vocabularyLimit in 256..vocabularySize)
         if (!allowSpecial) return chunks(text).flatMap { encodeChunk(it, vocabularyLimit) }
-        val codes = mapOf("<pad>" to pad, "<bos>" to bos, "<eos>" to eos)
         val result = mutableListOf<Int>()
         var start = 0
         for (match in Regex("<(?:pad|bos|eos)>").findAll(text)) {
             result.addAll(encode(text.substring(start, match.range.first), vocabularyLimit = vocabularyLimit))
-            result.add(codes.getValue(match.value))
+            result.add(
+                when (match.value) {
+                    "<pad>" -> pad
+                    "<bos>" -> bos
+                    else -> eos
+                },
+            )
             start = match.range.last + 1
         }
         result.addAll(encode(text.substring(start), vocabularyLimit = vocabularyLimit))
@@ -123,9 +135,9 @@ class BytePairTokenizer(
         for (id in ids) {
             val value =
                 when (id) {
-                    pad -> "<pad>".toByteArray()
-                    bos -> "<bos>".toByteArray()
-                    eos -> "<eos>".toByteArray()
+                    vocabularySize -> "<pad>".toByteArray()
+                    vocabularySize + 1 -> "<bos>".toByteArray()
+                    vocabularySize + 2 -> "<eos>".toByteArray()
                     else -> tokens[id]
                 }
             output.write(value)
