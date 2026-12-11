@@ -65,7 +65,10 @@ class TabularMdp(
             DoubleArray(states) { state ->
                 policy[state].indices.sumOf { action -> policy[state][action] * rewards[state][action] }
             }
-        return LUDecomposition(Array2DRowRealMatrix(system, false)).solver.solve(ArrayRealVector(expected, false)).toArray()
+        return LUDecomposition(
+            Array2DRowRealMatrix(system, false),
+            Double.MIN_VALUE,
+        ).solver.solve(ArrayRealVector(expected, false)).toArray()
     }
 
     internal fun validatePolicy(policy: Array<DoubleArray>) {
@@ -90,8 +93,14 @@ class TabularMdp(
                     for (outcome in outcomes) {
                         require(outcome.state in table.indices && outcome.probability in 0.0..1.0)
                         probabilities[state][action][outcome.state] += outcome.probability
+                        require(outcome.reward.isFinite())
                         rewards[state][action] += outcome.probability * outcome.reward
                     }
+                    val row = probabilities[state][action]
+                    val total = row.sum()
+                    require(abs(total - 1.0) <= 1e-9)
+                    for (next in row.indices) row[next] /= total
+                    rewards[state][action] /= total
                 }
             }
             return TabularMdp(probabilities, rewards, discount)

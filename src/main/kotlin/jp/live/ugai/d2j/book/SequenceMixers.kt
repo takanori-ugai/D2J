@@ -138,8 +138,9 @@ class CausalAttentionMixer(
             positions
                 .reshape(1, t)
                 .gt(positions.reshape(t, 1))
-                .toType(x.dataType, false)
+                .toType(DataType.FLOAT32, false)
                 .mul(-1e9f)
+                .toType(x.dataType, false)
         val score = part(0).matMul(part(1).transpose(0, 1, 3, 2)).div(sqrt(d.toDouble())).add(mask)
         val y =
             score

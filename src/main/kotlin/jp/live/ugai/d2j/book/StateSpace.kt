@@ -44,11 +44,33 @@ class SelectiveState(
                 .build(),
         )
 
-    private val rates = parameter("logRate", Shape(width, states), ConstantInitializer(0f))
+    private fun dynamicsInitializer(value: (Int) -> Double): Initializer =
+        Initializer { manager, shape, dataType ->
+            manager.newSubManager().use { temporary ->
+                val count = shape.size().toInt()
+                val array =
+                    if (dataType == DataType.FLOAT64) {
+                        temporary.create(DoubleArray(count, value), shape)
+                    } else {
+                        temporary.create(FloatArray(count) { value(it).toFloat() }, shape).toType(dataType, false)
+                    }
+                temporary.ret(array)
+            }
+        }
+
+    private val stepBias =
+        Initializer { manager, shape, dataType ->
+            val rng = Random(77)
+            dynamicsInitializer {
+                val dt = kotlin.math.exp(rng.nextDouble(ln(1e-3), ln(1e-1)))
+                ln(Math.expm1(dt))
+            }.initialize(manager, shape, dataType)
+        }
+    private val rates = parameter("logRate", Shape(width, states), dynamicsInitializer { ln(1.0 + it % states) })
     private val skip = parameter("skip", Shape(width), ConstantInitializer(1f))
     private val write = if (selective) null else parameter("write", Shape(width, states), ConstantInitializer(1f))
     private val read = if (selective) null else parameter("read", Shape(width, states), NormalInitializer(1f / sqrt(states.toFloat())))
-    private val bias = if (selective) null else parameter("step", Shape(width), ConstantInitializer(0f))
+    private val bias = if (selective) null else parameter("step", Shape(width), stepBias)
     private val reduced =
         if (selective) {
             addChildBlock(
@@ -62,7 +84,19 @@ class SelectiveState(
         } else {
             null
         }
-    private val step = if (selective) addChildBlock("stepProj", Linear.builder().setUnits(width).build()) else null
+    private val step =
+        if (selective) {
+            val projection = Linear.builder().setUnits(width).build()
+            val bound = 1f / sqrt(rank.toFloat())
+            projection.setInitializer(
+                Initializer { manager, shape, dataType -> manager.randomUniform(-bound, bound, shape, dataType) },
+                "weight",
+            )
+            projection.setInitializer(stepBias, "bias")
+            addChildBlock("stepProj", projection)
+        } else {
+            null
+        }
     private val writeProj =
         if (selective) {
             addChildBlock(
@@ -95,6 +129,7 @@ class SelectiveState(
         dataType: DataType,
         vararg inputShapes: Shape,
     ) {
+        getOutputShapes(arrayOf(*inputShapes))
         if (selective) {
             reduced!!.initialize(manager, dataType, *inputShapes)
             val shape = inputShapes[0]
@@ -104,36 +139,11 @@ class SelectiveState(
         }
     }
 
-    fun initializeDynamics(manager: NDManager) {
-        rates.array.set(FloatArray((width * states).toInt()) { ln(1.0 + it % states).toFloat() })
-        val rng = Random(77)
-        val initial =
-            FloatArray(width.toInt()) {
-                val dt = kotlin.math.exp(rng.nextDouble(ln(1e-3), ln(1e-1)))
-                ln(Math.expm1(dt)).toFloat()
-            }
-        if (selective) {
-            step!!
-                .parameters
-                .get("bias")
-                .array
-                .set(initial)
-            step.parameters.get("weight").array.set(
-                manager
-                    .randomUniform(
-                        -1f / sqrt(rank.toFloat()),
-                        1f / sqrt(rank.toFloat()),
-                        step.parameters
-                            .get("weight")
-                            .array.shape,
-                    ).toFloatArray(),
-            )
-        } else {
-            bias!!.array.set(initial)
-        }
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val shape = inputShapes.single()
+        require(shape.dimension() == 3 && shape[2] == width) { "Expected [batch, time, $width], got $shape" }
+        return inputShapes
     }
-
-    override fun getOutputShapes(inputShapes: Array<Shape>) = inputShapes
 
     fun coefficients(
         x: NDArray,
@@ -146,11 +156,29 @@ class SelectiveState(
         ) = block.forward(store, NDList(input), training).head()
 
         fun value(p: Parameter) = store.getValue(p, x.device, training)
-        val dt = Activation.softPlus(if (selective) run(step!!, run(reduced!!, x)) else value(bias!!))
+        getOutputShapes(arrayOf(x.shape))
+        val zero = x.manager.zeros(Shape(), x.dataType)
+        val dt = Activation.softPlus(if (selective) run(step!!, run(reduced!!, x)) else zero.add(value(bias!!))).expandDims(-1)
         val b = if (selective) run(writeProj!!, x).expandDims(-2) else value(write!!)
-        val rate = value(rates).exp().neg()
-        val logs = dt.expandDims(-1).mul(rate)
-        val stepWeight = if (zeroOrder) logs.exp().sub(1f).div(rate) else dt.expandDims(-1)
+        val rate = zero.add(value(rates)).exp().neg()
+        val logs = dt.mul(rate)
+        val stepWeight =
+            if (zeroOrder) {
+                // Near zero, evaluate expm1(z) / z by its Taylor expansion, including its limit at zero.
+                val small = logs.abs().lt(0.01)
+                val z = NDArrays.where(small, logs, logs.zerosLike())
+                val expandedRate = rate.broadcast(logs.shape)
+                val safeRate = NDArrays.where(small, expandedRate.onesLike(), expandedRate)
+                val ratio =
+                    z
+                        .mul(1.0 / 6.0)
+                        .add(0.5)
+                        .mul(z)
+                        .add(1)
+                NDArrays.where(small, dt.mul(ratio), logs.exp().sub(1).div(safeRate))
+            } else {
+                dt
+            }
         val writes = x.expandDims(-1).mul(stepWeight).mul(b)
         return logs.broadcast(writes.shape) to writes
     }
@@ -219,11 +247,13 @@ class Mamba(
         input.initialize(manager, dataType, *inputShapes)
         convolution.initialize(manager, dataType, Shape(batch, hidden, time))
         ssm.initialize(manager, dataType, Shape(batch, time, hidden))
-        ssm.initializeDynamics(manager)
         output.initialize(manager, dataType, Shape(batch, time, hidden))
     }
 
-    override fun getOutputShapes(inputShapes: Array<Shape>) = inputShapes
+    override fun getOutputShapes(inputShapes: Array<Shape>): Array<Shape> {
+        val (batch, time) = inputShapes.single().shape
+        return arrayOf(Shape(batch, time, width))
+    }
 
     fun preState(
         x: NDArray,
@@ -260,9 +290,18 @@ fun scanAdjoint(
     upstream: NDArray,
 ): kotlin.Pair<NDArray, NDArray> {
     val time = hidden.shape[1]
-    val tail = timeRange(decay, 0, 1).onesLike()
-    val next = NDArrays.concat(NDList(timeRange(decay, 1, time), tail), 1)
+    val expanded = decay.broadcast(hidden.shape)
+    val tail = timeRange(expanded, 0, 1).onesLike()
+    val next = if (time == 1L) tail else NDArrays.concat(NDList(timeRange(expanded, 1, time), tail), 1)
     val gradient = linearScan(next.flip(1), upstream.flip(1)).flip(1)
-    val previous = NDArrays.concat(NDList(timeRange(hidden, 0, 1).zerosLike(), timeRange(hidden, 0, time - 1)), 1)
-    return gradient.mul(previous) to gradient
+    val zero = timeRange(hidden, 0, 1).zerosLike()
+    val previous = if (time == 1L) zero else NDArrays.concat(NDList(zero, timeRange(hidden, 0, time - 1)), 1)
+    val decayGradient = gradient.mul(previous)
+    val leading = hidden.shape.dimension() - decay.shape.dimension()
+    val broadcastAxes =
+        hidden.shape.shape.indices.filter { axis ->
+            axis < leading || (decay.shape[axis - leading] == 1L && hidden.shape[axis] != 1L)
+        }
+    val reduced = if (broadcastAxes.isEmpty()) decayGradient else decayGradient.sum(broadcastAxes.toIntArray(), true)
+    return reduced.reshape(decay.shape) to gradient
 }

@@ -3,6 +3,7 @@ package jp.live.ugai.d2j.book
 import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDList
 import ai.djl.ndarray.NDManager
+import ai.djl.ndarray.index.NDIndex
 import ai.djl.ndarray.types.DataType
 import ai.djl.ndarray.types.Shape
 import ai.djl.nn.AbstractBlock
@@ -75,7 +76,7 @@ class BertForPretraining(
 ) : AbstractBlock(1) {
     val encoder = addChildBlock("encoder", bertEncoder(vocabulary, width, hidden, heads, layers, length))
     private val mlm = addChildBlock("mlm", maskLanguageHead(width.toLong(), vocabulary.toLong()))
-    private val nsp = addChildBlock("nsp", Linear.builder().setUnits(2).build())
+    private val nsp = addChildBlock("nsp", nextSentenceHead(width.toLong()))
 
     override fun initializeChildBlocks(
         manager: NDManager,
@@ -99,11 +100,11 @@ class BertForPretraining(
         val encodedResult = encoder.forward(store, NDList(inputs[0], inputs[1], inputs[2]), training)
         val encoded = encodedResult[0]
         val masked = selectBertPositions(encoded, inputs[3])
-        val pooled = encodedResult[1]
+        val cls = encoded.get(NDIndex(":,0:1,:")).squeeze(1)
         return NDList(
             encoded,
             mlm.forward(store, NDList(masked), training).head(),
-            nsp.forward(store, NDList(pooled), training).head(),
+            nsp.forward(store, NDList(cls), training).head(),
         )
     }
 }

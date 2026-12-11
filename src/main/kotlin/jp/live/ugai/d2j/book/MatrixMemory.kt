@@ -223,6 +223,7 @@ fun associativeRecall(
     gap: Int? = null,
 ): RecallBatch {
     require(pairs <= keys && rebind in 0..pairs && steps >= 3 * pairs + 2 * rebind)
+    require(gap == null || gap > 0) { "Rebinding gap must be positive" }
     val tokens = LongArray(batch * steps) { (values + keys).toLong() }
     val labels = LongArray(batch * pairs)
     val flags = LongArray(batch * pairs)
@@ -346,7 +347,8 @@ fun chunkedDelta(
     val cumulative = a.cumSum(-1).expandDims(-1)
     val end = cumulative.get(NDIndex(":,:,{}:{},:", m - 1, m))
     val ratio = end.sub(cumulative).exp()
-    val identity = query.manager.eye(key.shape[2].toInt())
+    val features = key.shape[2].toInt()
+    val identity = query.manager.eye(features, features, 0, key.dataType)
     val transition = end.exp().mul(identity).sub(transposedLast(z.mul(ratio)).matMul(k))
     val writes = transposedLast(w.mul(ratio)).matMul(k)
     val memory = matrixAffineScan(transition, writes)

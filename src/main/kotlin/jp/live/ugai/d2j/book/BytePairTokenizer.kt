@@ -19,7 +19,18 @@ class BytePairTokenizer(
         right: Int,
     ): Long = (left.toLong() shl 32) or right.toLong()
 
-    private fun chunks(text: String): List<String> = pattern?.findAll(text)?.map { it.value }?.toList() ?: listOf(text)
+    private fun chunks(text: String): List<String> {
+        val regex = pattern ?: return listOf(text)
+        return buildList {
+            var start = 0
+            for (match in regex.findAll(text)) {
+                if (start < match.range.first) add(text.substring(start, match.range.first))
+                if (match.value.isNotEmpty()) add(match.value)
+                start = match.range.last + 1
+            }
+            if (start < text.length) add(text.substring(start))
+        }
+    }
 
     private fun bytes(text: String): IntArray = text.toByteArray().map { it.toInt() and 255 }.toIntArray()
 

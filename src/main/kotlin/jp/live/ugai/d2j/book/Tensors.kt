@@ -69,15 +69,18 @@ fun maskedSoftmax(
     mask: NDArray? = null,
 ): NDArray {
     if (mask == null) return logits.softmax(-1)
-    val minimum =
-        when (logits.dataType) {
-            DataType.FLOAT16 -> -65504.0
-            DataType.FLOAT64 -> -Double.MAX_VALUE
-            else -> -3.38953139e38
-        }
-    val masked = NDArrays.where(mask, logits, logits.manager.create(minimum).toType(logits.dataType, false))
-    val probabilities = masked.softmax(-1)
-    return NDArrays.where(mask, probabilities, probabilities.zerosLike())
+    val negativeInfinity = logits.manager.full(Shape(), Float.NEGATIVE_INFINITY, logits.dataType)
+    val keep = mask.broadcast(logits.shape)
+    val masked = NDArrays.where(keep, logits, negativeInfinity)
+    val hasEntries =
+        keep
+            .toType(DataType.INT32, false)
+            .sum(intArrayOf(-1), true)
+            .gt(0)
+            .broadcast(logits.shape)
+    val safeLogits = NDArrays.where(hasEntries, masked, masked.zerosLike())
+    val weights = safeLogits.softmax(-1)
+    return NDArrays.where(keep, weights, weights.zerosLike())
 }
 
 /** Sine and cosine tables for rotary position encodings. The angles are computed in FP32. */

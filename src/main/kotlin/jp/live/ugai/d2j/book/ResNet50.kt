@@ -172,25 +172,27 @@ class ResNet50(
             require(filename.matches(Regex("[A-Za-z0-9_.-]+")) && filename !in setOf(".", ".."))
             val directory = Files.createDirectories(cache.resolve(repoId.replace('/', '_')).resolve(resolved))
             val checkpoint = directory.resolve(filename)
-            if (!Files.isRegularFile(checkpoint)) {
-                val staged = Files.createTempFile(directory, ".resnet-", ".part")
-                try {
-                    val connection = URI("https://huggingface.co/$repoId/resolve/$resolved/$filename").toURL().openConnection()
-                    connection.connectTimeout = 20_000
-                    connection.readTimeout = 60_000
-                    connection.getInputStream().use { Files.copy(it, staged, REPLACE_EXISTING) }
-                    val model = ResNet50()
-                    model.initialize(manager, DataType.FLOAT32, Shape(1, 3, 224, 224))
-                    model.loadWeights(staged)
-                    Files.move(staged, checkpoint, ATOMIC_MOVE, REPLACE_EXISTING)
-                    return model
-                } finally {
-                    Files.deleteIfExists(staged)
+            return manager.newSubManager().use { loadingManager ->
+                val model = ResNet50()
+                if (Files.isRegularFile(checkpoint)) {
+                    model.initialize(loadingManager, DataType.FLOAT32, Shape(1, 3, 224, 224))
+                    model.loadWeights(checkpoint)
+                } else {
+                    val staged = Files.createTempFile(directory, ".resnet-", ".part")
+                    try {
+                        val connection = URI("https://huggingface.co/$repoId/resolve/$resolved/$filename").toURL().openConnection()
+                        connection.connectTimeout = 20_000
+                        connection.readTimeout = 60_000
+                        connection.getInputStream().use { Files.copy(it, staged, REPLACE_EXISTING) }
+                        model.initialize(loadingManager, DataType.FLOAT32, Shape(1, 3, 224, 224))
+                        model.loadWeights(staged)
+                        Files.move(staged, checkpoint, ATOMIC_MOVE, REPLACE_EXISTING)
+                    } finally {
+                        Files.deleteIfExists(staged)
+                    }
                 }
-            }
-            return ResNet50().apply {
-                initialize(manager, DataType.FLOAT32, Shape(1, 3, 224, 224))
-                loadWeights(checkpoint)
+                model.parameters.values.forEach { it.array.attach(manager) }
+                model
             }
         }
     }
@@ -218,22 +220,37 @@ private fun loadSafeTensors(
             "Missing tensors: ${destination.keys - supplied}; unexpected tensors: ${supplied - destination.keys}"
         }
         val ranges =
-            destination.mapValues { (name, output) ->
+            entries.keySet().filterNot { it == "__metadata__" }.associateWith { name ->
                 val tensor = entries.getAsJsonObject(name)
-                require(tensor["dtype"].asString == "F32" && output.dataType == DataType.FLOAT32) { "$name must use FP32" }
                 val shape = Shape(*tensor.getAsJsonArray("shape").map { it.asLong }.toLongArray())
-                require(shape == output.shape) { "$name has shape $shape, expected ${output.shape}" }
+                val output = destination[name]
+                val bytes =
+                    if (output == null) {
+                        require(tensor["dtype"].asString == "I64" && shape == Shape()) { "$name must be an I64 scalar" }
+                        8L
+                    } else {
+                        require(tensor["dtype"].asString == "F32" && output.dataType == DataType.FLOAT32) { "$name must use FP32" }
+                        require(shape == output.shape) { "$name has shape $shape, expected ${output.shape}" }
+                        4 * output.size()
+                    }
                 val offsets = tensor.getAsJsonArray("data_offsets")
+                require(offsets.size() == 2) { "Invalid offsets for $name" }
                 val start = offsets[0].asLong
                 val end = offsets[1].asLong
-                require(start in 0..end && end <= file.limit() - dataStart && end - start == 4 * output.size()) {
+                require(start in 0..end && end <= file.limit() - dataStart && end - start == bytes) {
                     "Invalid offsets for $name"
                 }
-                dataStart + start.toInt()
+                start.toInt() until end.toInt()
             }
+        var cursor = 0
+        for (range in ranges.values.sortedBy { it.first }) {
+            require(range.first == cursor) { "Checkpoint contains overlapping ranges or gaps" }
+            cursor = range.last + 1
+        }
+        require(cursor == file.limit() - dataStart) { "Checkpoint has trailing payload bytes" }
         for ((name, output) in destination) {
             val view = file.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-            view.position(ranges.getValue(name))
+            view.position(dataStart + ranges.getValue(name).first)
             val values = FloatArray(output.size().toInt())
             view.asFloatBuffer().get(values)
             output.set(values)
