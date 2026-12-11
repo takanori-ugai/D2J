@@ -2,7 +2,6 @@ package jp.live.ugai.d2j.util
 
 import ai.djl.Model
 import ai.djl.basicdataset.tabular.AirfoilRandomAccess
-import ai.djl.engine.Engine
 import ai.djl.metric.Metrics
 import ai.djl.ndarray.NDArray
 import ai.djl.ndarray.NDList
@@ -14,10 +13,8 @@ import ai.djl.nn.SequentialBlock
 import ai.djl.nn.core.Linear
 import ai.djl.training.DefaultTrainingConfig
 import ai.djl.training.EasyTrain
-import ai.djl.training.Trainer
 import ai.djl.training.dataset.Batch
 import ai.djl.training.dataset.Dataset
-import ai.djl.training.evaluator.Accuracy
 import ai.djl.training.initializer.NormalInitializer
 import ai.djl.training.listener.TrainingListener
 import ai.djl.training.loss.Loss
@@ -61,18 +58,7 @@ object TrainingChapter11 {
         dataIterator: Iterable<Batch>,
         w: NDArray,
         b: NDArray,
-    ): Float {
-        val metric = Accumulator(2) // sumLoss, numExamples
-        for (batch in dataIterator) {
-            val X = batch.data.head()
-            val y = batch.labels.head()
-            val yHat = linreg(X, w, b)
-            val lossSum = squaredLoss(yHat, y).sum().getFloat()
-            metric.add(floatArrayOf(lossSum, y.size().toFloat()))
-            batch.close()
-        }
-        return metric.get(0) / metric.get(1)
-    }
+    ): Float = Training.evaluateLoss({ linreg(it, w, b) }, dataIterator, ::squaredLoss)
 
     /**
      * Executes plotLossEpoch.
@@ -105,46 +91,28 @@ object TrainingChapter11 {
         dataset: AirfoilRandomAccess,
         featureDim: Int,
         numEpochs: Int,
-    ): LossTime {
-        val manager = NDManager.newBaseManager()
-        val w = manager.randomNormal(0f, 0.01f, Shape(featureDim.toLong(), 1L), DataType.FLOAT32)
-        val b = manager.zeros(Shape(1))
-        w.setRequiresGradient(true)
-        b.setRequiresGradient(true)
-        val params = NDList(w, b)
-        var n = 0
-        val stopWatch = StopWatch()
-        stopWatch.start()
-        var lastLoss = -1.0f
-        val loss = mutableListOf<Float>()
-        val epoch = ArrayList<Double>()
-        repeat(numEpochs) {
-            for (batch in dataset.getData(manager)) {
-                val len = dataset.size().toInt() / batch.size // number of batches
-                val X = batch.data.head()
-                val y = batch.labels.head()
-                val gc = Engine.getInstance().newGradientCollector()
-                val yHat = linreg(X, params[0], params[1])
-                var l = squaredLoss(yHat, y).mean()
-                gc.backward(l)
-                gc.close()
-                trainer(params, states, hyperparams)
-                n += X.shape[0].toInt()
-                if (n % 200 == 0) {
-                    stopWatch.stop()
-                    lastLoss = evaluateLoss(dataset.getData(manager), params[0], params[1])
-                    loss.add(lastLoss)
-                    val lastEpoch = 1.0 * n / X.shape[0] / len
-                    epoch.add(lastEpoch)
-                    stopWatch.start()
-                }
-                batch.close()
-            }
+    ): LossTime =
+        NDManager.newBaseManager().use { manager ->
+            val w = manager.randomNormal(0f, 0.01f, Shape(featureDim.toLong(), 1L), DataType.FLOAT32)
+            val b = manager.zeros(Shape(1))
+            w.setRequiresGradient(true)
+            b.setRequiresGradient(true)
+            val params = NDList(w, b)
+
+            trackTraining(
+                dataset.size(),
+                numEpochs,
+                batches = { dataset.getData(manager) },
+                trainBatch = { batch ->
+                    manager.engine.newGradientCollector().use { collector ->
+                        val predictions = linreg(batch.data.head(), params[0], params[1])
+                        collector.backward(squaredLoss(predictions, batch.labels.head()).mean())
+                    }
+                    trainer(params, states, hyperparams)
+                },
+                evaluate = { evaluateLoss(dataset.getData(manager), params[0], params[1]) },
+            )
         }
-//        plotLossEpoch(loss, epoch)
-        System.out.printf("loss: %.3f, %.3f sec/epoch\n", lastLoss, stopWatch.avg())
-        return LossTime(epoch, loss, stopWatch.cumsum())
-    }
 
     /**
      * Executes trainConciseCh11.
@@ -153,64 +121,90 @@ object TrainingChapter11 {
         sgd: Optimizer?,
         dataset: AirfoilRandomAccess,
         numEpochs: Int,
-    ): LossTime {
-        // Initialization
-        val manager = NDManager.newBaseManager()
-        val net = SequentialBlock()
-        val linear = Linear.builder().setUnits(1).build()
-        net.add(linear)
-        net.setInitializer(NormalInitializer(), Parameter.Type.WEIGHT)
-        val model = Model.newInstance("concise implementation")
-        model.block = net
-        val loss: Loss = Loss.l2Loss()
-        val config =
-            DefaultTrainingConfig(loss)
-                .optOptimizer(sgd)
-                .optDevices(manager.engine.getDevices(1)) // single GPU
-                .addEvaluator(Accuracy()) // Model Accuracy
-                .also { cfg ->
-                    TrainingListener.Defaults.logging().forEach { cfg.addTrainingListeners(it) }
-                } // Logging
-        val trainer: Trainer = model.newTrainer(config)
-        var n = 0
-        val stopWatch = StopWatch()
-        stopWatch.start()
-        trainer.initialize(Shape(10, 5))
-        val metrics = Metrics()
-        trainer.metrics = metrics
-        var lastLoss = -1f
-        val lossArray = mutableListOf<Double>()
-        val epochArray = mutableListOf<Double>()
-        repeat(numEpochs) {
-            for (batch in trainer.iterateDataset(dataset)) {
-                val len = dataset.size().toInt() / batch.size // number of batches
-                val X = batch.data.head()
-                EasyTrain.trainBatch(trainer, batch)
-                trainer.step()
-                n += X.shape[0].toInt()
-                if (n % 200 == 0) {
-                    stopWatch.stop()
-                    lastLoss =
-                        evaluateLoss(
-                            dataset.getData(manager),
-                            linear.parameters[0]
-                                .value
-                                .array
-                                .reshape(Shape(dataset.columnNames.size.toLong(), 1L)),
-                            linear.parameters[1].value.array,
+    ): LossTime =
+        Model.newInstance("concise implementation").use { model ->
+            val net = SequentialBlock()
+            net.add(Linear.builder().setUnits(1).build())
+            net.setInitializer(NormalInitializer(), Parameter.Type.WEIGHT)
+            model.block = net
+            val config =
+                DefaultTrainingConfig(Loss.l2Loss())
+                    .optOptimizer(sgd)
+                    .optDevices(model.ndManager.engine.getDevices(1))
+                    .also { cfg ->
+                        TrainingListener.Defaults.logging().forEach { cfg.addTrainingListeners(it) }
+                    }
+
+            model.newTrainer(config).use { trainer ->
+                trainer.initialize(Shape(1, dataset.columnNames.size.toLong()))
+                trainer.metrics = Metrics()
+                trackTraining(
+                    dataset.size(),
+                    numEpochs,
+                    batches = { trainer.iterateDataset(dataset) },
+                    trainBatch = { batch ->
+                        EasyTrain.trainBatch(trainer, batch)
+                        trainer.step()
+                    },
+                    evaluate = {
+                        Training.evaluateLoss(
+                            { trainer.evaluate(NDList(it)).head() },
+                            trainer.iterateDataset(dataset),
+                            ::squaredLoss,
                         )
-                    lossArray.add(lastLoss.toDouble())
-                    val lastEpoch = 1.0 * n / X.shape[0] / len
-                    epochArray.add(lastEpoch)
-                    stopWatch.start()
-                }
-                batch.close()
+                    },
+                )
             }
         }
-//        plotLossEpoch(lossArray, epochArray)
-        System.out.printf("loss: %.3f, %.3f sec/epoch\n", lastLoss, stopWatch.avg())
-        return LossTime(epochArray, lossArray, stopWatch.cumsum())
-    } // End Ch11 Optimization
+
+    internal fun trackTraining(
+        datasetSize: Long,
+        numEpochs: Int,
+        batches: () -> Iterable<Batch>,
+        trainBatch: (Batch) -> Unit,
+        evaluate: () -> Float,
+    ): LossTime {
+        require(datasetSize > 0) { "Training dataset must contain examples." }
+        require(numEpochs > 0) { "numEpochs must be positive." }
+
+        val losses = mutableListOf<Float>()
+        val epochs = mutableListOf<Double>()
+        val stopWatch = StopWatch()
+        val evaluationInterval = 200L
+        var totalExamples = 0L
+        var lastEvaluation = 0L
+        var epochPosition = 0.0
+
+        fun recordLoss() {
+            stopWatch.stop()
+            losses.add(evaluate())
+            epochs.add(epochPosition)
+            lastEvaluation = totalExamples
+            stopWatch.start()
+        }
+
+        repeat(numEpochs) { completedEpochs ->
+            var epochExamples = 0L
+            for (batch in batches()) {
+                val batchSize =
+                    batch.use {
+                        trainBatch(it)
+                        it.size
+                    }
+                epochExamples += batchSize
+                totalExamples += batchSize
+                epochPosition = completedEpochs + epochExamples.toDouble() / datasetSize
+                if (totalExamples / evaluationInterval > lastEvaluation / evaluationInterval) {
+                    recordLoss()
+                }
+            }
+            require(epochExamples > 0) { "Training epoch produced no examples." }
+        }
+        if (lastEvaluation < totalExamples) recordLoss()
+
+        System.out.printf("loss: %.3f, %.3f sec/epoch%n", losses.last(), stopWatch.sum() / numEpochs)
+        return LossTime(epochs, losses, stopWatch.cumsum())
+    }
 }
 
 /**

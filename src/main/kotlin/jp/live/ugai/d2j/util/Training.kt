@@ -42,38 +42,34 @@ object Training {
         params: NDList,
         lr: Float,
         batchSize: Int,
-    ) {
-        val lrt = Tracker.fixed(lr)
-        val opt = Optimizer.sgd().setLearningRateTracker(lrt).build()
-        for ((index, param) in params.withIndex()) {
-            // Update param in place.
-            // param = param - param.gradient * lr / batchSize
-            // val ind = params.indexOf(param)
-            // params.rep
-            // params.set(ind, param.sub(param.getGradient().mul(lr).div(batchSize)))
-            opt.update("param_$index", param, param.gradient.div(batchSize))
-//            param.subi(param.getGradient().mul(lr).div(batchSize));
-        }
-    }
+    ) = updateSgd(params, lr, batchSize, null)
 
     /**
-     * Allows gradient calculations on a subManager. This is useful when training many epochs;
-     * arrays created for gradients are attached to the subManager and cleared when it is closed.
+     * Uses [subManager] for temporary gradient arrays during the update.
      */
     fun sgd(
         params: NDList,
         lr: Float,
         batchSize: Int,
         subManager: NDManager,
+    ) = updateSgd(params, lr, batchSize, subManager)
+
+    private fun updateSgd(
+        params: NDList,
+        lr: Float,
+        batchSize: Int,
+        subManager: NDManager?,
     ) {
+        require(batchSize > 0) { "batchSize must be positive." }
         val lrt = Tracker.fixed(lr)
         val opt = Optimizer.sgd().setLearningRateTracker(lrt).build()
         for ((index, param) in params.withIndex()) {
-            // Update param in place.
-            // param = param - param.gradient * lr / batchSize
-            val gradient = param.gradient
-            gradient.attach(subManager)
-            opt.update("param_$index", param, gradient.div(batchSize))
+            param.gradient.use { gradient ->
+                subManager?.let { gradient.attach(it) }
+                gradient.div(batchSize).use { scaledGradient ->
+                    opt.update("param_$index", param, scaledGradient)
+                }
+            }
         }
     }
 
@@ -81,23 +77,16 @@ object Training {
         yHat: NDArray,
         y: NDArray,
     ): Float {
-        // If yHat is 2D with class scores, use argMax; otherwise compare directly.
-        return if (yHat.shape.dimension() > 1 && yHat.shape.get(1) > 1) {
-            yHat
-                .argMax(1)
-                .toType(DataType.INT32, false)
-                .eq(y.toType(DataType.INT32, false))
-                .sum()
-                .toType(DataType.FLOAT32, false)
-                .getFloat()
-        } else {
-            yHat
-                .toType(DataType.INT32, false)
-                .eq(y.toType(DataType.INT32, false))
-                .sum()
-                .toType(DataType.FLOAT32, false)
-                .getFloat()
+        val predictions = if (yHat.shape.dimension() > 1 && yHat.shape[1] > 1) yHat.argMax(1) else yHat
+        require(predictions.size() == y.size()) {
+            "Expected one label per prediction, got ${predictions.shape} and ${y.shape}."
         }
+        return predictions
+            .toType(DataType.INT32, false)
+            .eq(y.reshape(predictions.shape).toType(DataType.INT32, false))
+            .sum()
+            .toType(DataType.FLOAT32, false)
+            .getFloat()
     }
 
     fun trainingChapter6(
@@ -149,7 +138,9 @@ object Training {
                 batch.close()
             }
         }
-        return metric.get(0) / metric.get(1)
+        val labelCount = metric.get(1)
+        require(labelCount > 0) { "Evaluation dataset produced no labels." }
+        return metric.get(0) / labelCount
     }
     // End Softmax-regression-scratch
 
@@ -175,7 +166,9 @@ object Training {
                 batch.close()
             }
         }
-        return metric.get(0) / metric.get(1)
+        val labelCount = metric.get(1)
+        require(labelCount > 0) { "Evaluation dataset produced no labels." }
+        return metric.get(0) / labelCount
     }
     // End MLP
 }
