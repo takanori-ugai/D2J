@@ -8,7 +8,7 @@ plugins {
     java
     id("com.gradleup.shadow") version "9.6.1"
     jacoco
-    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka") version "2.3.1"
     id("io.gitlab.arturbosch.detekt") version "1.23.8"
     id("com.diffplug.spotless") version "8.12.0"
 //    kotlin("jupyter.api") version "0.10.1-8"
