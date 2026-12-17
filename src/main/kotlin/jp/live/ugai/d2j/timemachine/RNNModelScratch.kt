@@ -52,13 +52,17 @@ class RNNModelScratch(
     ): Pair<NDArray, NDList> {
         val input =
             when (tokens.shape.dimension()) {
-                2 -> tokens.transpose().toType(DataType.INT64, false).oneHot(vocabSize)
+                2 -> {
+                    tokens.transpose().toType(DataType.INT64, false).oneHot(vocabSize)
+                }
+
                 3 -> {
                     require(tokens.shape.get(2) == vocabSize.toLong()) {
                         "Expected one-hot input with last dimension $vocabSize, got shape ${tokens.shape}."
                     }
                     tokens.toType(DataType.FLOAT32, false)
                 }
+
                 else -> {
                     throw IllegalArgumentException(
                         "Expected 2D token indices or 3D one-hot input, got shape ${tokens.shape}.",
