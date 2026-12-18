@@ -162,7 +162,7 @@ jacoco {
 }
 
 application {
-    mainClass.set("jp.live.ugai.d2j.BatchNorm2Kt")
+    mainClass.set("jp.live.ugai.d2j.BatchNorm2")
 }
 
 spotless {

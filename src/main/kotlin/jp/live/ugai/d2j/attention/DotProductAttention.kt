@@ -147,9 +147,10 @@ class DotProductAttention(
         val validLens = if (inputs.size > 3) inputs[3] else null
 
         val d = queries.shape[queries.shape.dimension() - 1].toDouble()
-        val keysT = keys.swapAxes(1, 2)
-        val scores = queries.matMul(keysT).div(Math.sqrt(d))
-        keysT.close()
+        val scores =
+            keys.swapAxes(1, 2).use { transposedKeys ->
+                queries.matMul(transposedKeys).use { it.div(Math.sqrt(d)) }
+            }
 
         val weights =
             if (validLens == null || validLens.isEmpty) {

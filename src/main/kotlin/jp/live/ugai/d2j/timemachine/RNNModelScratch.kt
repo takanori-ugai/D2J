@@ -16,9 +16,9 @@ import ai.djl.ndarray.types.DataType
  */
 class RNNModelScratch(
     /** Size of the vocabulary used for one-hot encoding. */
-    var vocabSize: Int,
+    val vocabSize: Int,
     /** Number of hidden units in the RNN layer. */
-    var numHiddens: Int,
+    val numHiddens: Int,
     device: Device,
     getParams: (Int, Int, Device) -> NDList,
     initRNNState: (Int, Int, Device) -> NDList,
@@ -42,7 +42,9 @@ class RNNModelScratch(
     /**
      * Performs the forward pass of the model.
      *
-     * @param tokens The input data.
+     * @param tokens Integer token IDs shaped `[batch, steps]` or pre-encoded one-hot
+     *   values shaped `[steps, batch, vocabSize]`. The forward function receives
+     *   FLOAT32 values in time-major order.
      * @param state The state.
      * @return A pair containing the output and the new state.
      */
@@ -53,6 +55,9 @@ class RNNModelScratch(
         val input =
             when (tokens.shape.dimension()) {
                 2 -> {
+                    require(tokens.dataType.isInteger) {
+                        "Expected integer token IDs, got ${tokens.dataType}."
+                    }
                     tokens.transpose().toType(DataType.INT64, false).oneHot(vocabSize)
                 }
 

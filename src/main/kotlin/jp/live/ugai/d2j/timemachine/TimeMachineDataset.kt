@@ -10,8 +10,8 @@ import ai.djl.ndarray.types.Shape
 import ai.djl.training.dataset.RandomAccessDataset
 import ai.djl.training.dataset.Record
 import ai.djl.util.Progress
+import jp.live.ugai.d2j.seqDataIterSequential
 import jp.live.ugai.d2j.timemachine.TimeMachine.loadCorpusTimeMachine
-import kotlin.random.Random
 
 /**
  * Dataset for the Time Machine text, supporting random access and sequence partitioning.
@@ -19,9 +19,12 @@ import kotlin.random.Random
  * Prepares input and label NDArray batches for language modeling tasks. Uses a builder
  * pattern for flexible configuration.
  */
-class TimeMachineDataset(
+class TimeMachineDataset internal constructor(
     builder: Builder,
+    private val loadCorpus: (Int) -> Pair<List<Int>, Vocab>,
 ) : RandomAccessDataset(builder) {
+    constructor(builder: Builder) : this(builder, ::loadCorpusTimeMachine)
+
     /**
      * Vocabulary built from the corpus, used for tokenization and mapping.
      */
@@ -37,11 +40,13 @@ class TimeMachineDataset(
 
     init {
         numSteps = builder.numSteps
+        require(numSteps > 0) { "numSteps must be positive." }
         maxTokens = builder.maxTokens
         batchSize = builder.sampler.batchSize
+        require(batchSize > 0) { "batchSize must be positive." }
         manager = requireNotNull(builder.manager) { "NDManager must not be null" }
-        data = manager.create(Shape(0, 35), DataType.INT32)
-        labels = manager.create(Shape(0, 35), DataType.INT32)
+        data = manager.create(Shape(0, numSteps.toLong()), DataType.INT32)
+        labels = manager.create(Shape(0, numSteps.toLong()), DataType.INT32)
         prepared = false
     }
 
@@ -70,41 +75,29 @@ class TimeMachineDataset(
 
     /**
      * Prepares the dataset by loading the corpus, partitioning sequences, and creating NDArrays.
+     * A corpus too short for a full batch and its next-token labels yields an empty dataset.
      *
      * @param progress Optional progress tracker.
      */
+    @Synchronized
     override fun prepare(progress: Progress?) {
         if (prepared) return
 
-        val (corpus, vocab) = loadCorpusTimeMachine(maxTokens)
-        this.vocab = vocab
-
-        // Start with a random offset to partition the sequence for batching
-        val offset = Random.nextInt(numSteps)
-        val numTokens = ((corpus.size - offset - 1) / batchSize) * batchSize
-
-        val xs =
-            manager
-                .create(corpus.subList(offset, offset + numTokens).toIntArray())
-                .reshape(Shape(batchSize.toLong(), -1))
-        val ys =
-            manager
-                .create(corpus.subList(offset + 1, offset + 1 + numTokens).toIntArray())
-                .reshape(Shape(batchSize.toLong(), -1))
-
-        val numBatches = xs.shape[1].toInt() / numSteps
-        val xNDList = NDList()
-        val yNDList = NDList()
-
-        for (i in 0 until numSteps * numBatches step numSteps) {
-            xNDList.add(xs[NDIndex(":, {}:{}", i, i + numSteps)])
-            yNDList.add(ys[NDIndex(":, {}:{}", i, i + numSteps)])
+        val (corpus, vocab) = loadCorpus(maxTokens)
+        manager.newSubManager().use { scope ->
+            val batches = seqDataIterSequential(corpus, batchSize, numSteps, scope)
+            if (batches.isNotEmpty()) {
+                val preparedData = NDArrays.concat(NDList(batches.map { it[0] }))
+                val preparedLabels = NDArrays.concat(NDList(batches.map { it[1] }))
+                preparedData.attach(manager)
+                preparedLabels.attach(manager)
+                data.close()
+                labels.close()
+                data = preparedData
+                labels = preparedLabels
+            }
         }
-
-        data = NDArrays.concat(xNDList)
-        xNDList.close()
-        labels = NDArrays.concat(yNDList)
-        yNDList.close()
+        this.vocab = vocab
         prepared = true
     }
 
