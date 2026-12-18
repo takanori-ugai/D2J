@@ -81,9 +81,11 @@ class EncoderDecoder(
             is Seq2SeqDecoder -> {
                 decoder.initialize(manager, dataType, decInputShape, encOutShapes[1])
             }
+
             is Seq2SeqAttentionDecoder -> {
                 decoder.initialize(manager, dataType, *attentionDecoderInputShapes(decInputShape, encOutShapes))
             }
+
             is TransformerDecoder -> {
                 if (validLenShape == null) {
                     decoder.initialize(manager, dataType, decInputShape, encOutShapes[0])
@@ -91,6 +93,7 @@ class EncoderDecoder(
                     decoder.initialize(manager, dataType, decInputShape, encOutShapes[0], validLenShape)
                 }
             }
+
             else -> {
                 if (validLenShape == null) {
                     decoder.initialize(manager, dataType, decInputShape, encOutShapes[0])

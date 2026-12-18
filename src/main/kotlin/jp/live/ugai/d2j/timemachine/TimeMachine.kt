@@ -210,7 +210,10 @@ object TimeMachine {
         }
 
         when (net) {
-            is RNNModelScratch -> trainEpochs({ batchSize, scope -> sgd(net.params, lr.toFloat(), batchSize, scope) })
+            is RNNModelScratch -> {
+                trainEpochs({ batchSize, scope -> sgd(net.params, lr.toFloat(), batchSize, scope) })
+            }
+
             is AbstractBlock -> {
                 // Keep parameters in the caller's manager so the trained block outlives the trainer.
                 manager.newSubManager().use { initManager ->
@@ -233,7 +236,9 @@ object TimeMachine {
                 }
             }
 
-            else -> throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
+            else -> {
+                throw IllegalArgumentException("Unsupported network type: ${net::class.simpleName}")
+            }
         }
 
         println(predictCh8("time traveller", 50, net, vocab, device, manager))

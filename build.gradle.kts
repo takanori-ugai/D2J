@@ -8,13 +8,13 @@ plugins {
     java
     id("com.gradleup.shadow") version "9.6.1"
     jacoco
-    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka") version "2.3.1"
     id("io.gitlab.arturbosch.detekt") version "1.23.8"
     id("com.diffplug.spotless") version "8.12.0"
 //    kotlin("jupyter.api") version "0.10.1-8"
     id("com.github.jk1.dependency-license-report") version "3.1.6"
     id("com.github.spotbugs") version "6.5.15"
-    id("org.jlleitschuh.gradle.ktlint") version "14.2.0"
+    id("org.jlleitschuh.gradle.ktlint") version "15.0.1"
     application
 }
 
@@ -131,7 +131,7 @@ tasks {
 }
 
 ktlint {
-    version = "1.6.0"
+    version = "2.0.0"
     verbose.set(true)
     outputToConsole.set(true)
     coloredOutput.set(true)
@@ -157,7 +157,7 @@ spotbugs {
 }
 
 jacoco {
-    toolVersion = "0.8.13"
+    toolVersion = "0.8.16"
 //    reportsDirectory.set(layout.buildDirectory.dir("customJacocoReportDir"))
 }
 
