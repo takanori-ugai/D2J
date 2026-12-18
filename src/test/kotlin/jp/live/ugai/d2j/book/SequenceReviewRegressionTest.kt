@@ -91,6 +91,28 @@ class SequenceReviewRegressionTest {
     }
 
     @Test
+    fun solvesAcceptedNonUnitTransitionAndPolicyMass() {
+        val discount = Math.nextDown(1.0)
+        for (mass in listOf(0.9999999995, 1.0)) {
+            val mdp = TabularMdp(arrayOf(arrayOf(doubleArrayOf(mass))), arrayOf(doubleArrayOf(1.0)), discount)
+            val policyMass = if (mass == 1.0) 0.9999999995 else 1.0
+            val policy = arrayOf(doubleArrayOf(policyMass))
+            val expected = policyMass / Math.fma(-discount, 0.9999999995, 1.0)
+            val value = mdp.policyValue(policy).single()
+            assertEquals(expected, value, expected * 1e-15)
+            assertEquals(value, mdp.backup(doubleArrayOf(value))[0][0] * policyMass, value * 1e-15)
+        }
+    }
+
+    @Test
+    fun avoidsOverflowWhenLargeRewardTermsCancel() {
+        val maximum = Double.MAX_VALUE
+        val transitions = arrayOf(arrayOf(doubleArrayOf(0.5, 0.5)), arrayOf(doubleArrayOf(0.0, 1.0)))
+        val mdp = TabularMdp(transitions, arrayOf(doubleArrayOf(maximum), doubleArrayOf(-maximum / 2)), 0.5)
+        assertArrayEquals(doubleArrayOf(maximum, -maximum), mdp.policyValue(Array(2) { doubleArrayOf(1.0) }), 0.0)
+    }
+
+    @Test
     fun preservesUnmatchedTokenizerText() {
         val tokenizer = BytePairTokenizer(Regex("[a-z]+"))
         val text = "  a b! 日本語"

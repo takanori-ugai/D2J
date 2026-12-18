@@ -1,5 +1,11 @@
 package jp.live.ugai.d2j.book
 
+import org.apache.commons.math3.fraction.BigFraction
+import org.apache.commons.math3.linear.Array2DRowFieldMatrix
+import org.apache.commons.math3.linear.ArrayFieldVector
+import org.apache.commons.math3.linear.FieldLUDecomposition
+import java.math.BigDecimal
+import java.math.MathContext
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -48,45 +54,33 @@ class TabularMdp(
     fun policyValue(policy: Array<DoubleArray>): DoubleArray {
         require(discount < 1.0)
         validatePolicy(policy)
-        val transitions =
+        // Form and solve (I - discount * P_policy) V = r_policy exactly from
+        // the supplied binary probabilities. This preserves accepted row-mass
+        // errors and avoids cancellation and overflow at extreme discounts/rewards.
+        val gamma = BigFraction(discount)
+        val weights = Array(states) { state -> Array(actions) { BigFraction(policy[state][it]) } }
+        val matrix =
             Array(states) { state ->
-                DoubleArray(states) { next ->
-                    if (state == next) {
-                        0.0
-                    } else {
-                        discount *
-                            policy[state].indices.sumOf { action ->
-                                policy[state][action] * probabilities[state][action][next]
-                            }
-                    }
+                Array(states) { next ->
+                    val transition =
+                        (0 until actions).fold(BigFraction.ZERO) { sum, action ->
+                            sum.add(weights[state][action].multiply(BigFraction(probabilities[state][action][next])))
+                        }
+                    val identity = if (state == next) BigFraction.ONE else BigFraction.ZERO
+                    identity.subtract(gamma.multiply(transition))
                 }
             }
         val expected =
-            DoubleArray(states) { state ->
-                policy[state].indices.sumOf { action -> policy[state][action] * rewards[state][action] }
-            }
-        // Each Bellman row has sum 1 - discount. Track that sum during elimination
-        // so a small pivot is never formed by subtracting nearly equal numbers.
-        val rowSum = DoubleArray(states) { 1.0 - discount }
-        for (state in 0 until states) {
-            val remaining = state + 1 until states
-            val pivot = rowSum[state] + remaining.sumOf { transitions[state][it] }
-            rowSum[state] /= pivot
-            expected[state] /= pivot
-            for (next in remaining) transitions[state][next] /= pivot
-            for (row in remaining) {
-                val weight = transitions[row][state]
-                rowSum[row] += weight * rowSum[state]
-                expected[row] += weight * expected[state]
-                for (next in remaining) {
-                    if (next != row) transitions[row][next] += weight * transitions[state][next]
+            Array(states) { state ->
+                (0 until actions).fold(BigFraction.ZERO) { sum, action ->
+                    sum.add(weights[state][action].multiply(BigFraction(rewards[state][action])))
                 }
             }
+        val solution = FieldLUDecomposition(Array2DRowFieldMatrix(matrix)).solver.solve(ArrayFieldVector(expected))
+        return DoubleArray(states) { state ->
+            val value = solution.getEntry(state)
+            BigDecimal(value.numerator).divide(BigDecimal(value.denominator), MathContext.DECIMAL128).toDouble()
         }
-        for (state in states - 1 downTo 0) {
-            expected[state] += (state + 1 until states).sumOf { transitions[state][it] * expected[it] }
-        }
-        return expected
     }
 
     internal fun validatePolicy(policy: Array<DoubleArray>) {
